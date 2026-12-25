@@ -325,6 +325,10 @@ impl App {
         if va == Va::Deshace { &mut o.rehacer } else { &mut o.historia }.push(h);
     }
 
+    pub fn apuntar_permisos(&mut self, r: PathBuf, antes: u32) {
+        self.apuntar(Hecho(vec![Paso::Permisos(r, antes)]), Va::Nueva);
+    }
+
     /// Guarda en la carpeta lo que llega sin ser un archivo: una imagen de una página, una captura.
     fn guardar(&mut self, ctx: &Context, (nombre, datos): (String, Vec<u8>), a: &Path) {
         let r = nombre_libre(&a.join(nombre));
@@ -454,6 +458,7 @@ impl App {
         let devueltas: Vec<_> = (r.hecho.0.iter())
             .filter_map(|p| match p {
                 Paso::Volver { de: x, .. } | Paso::Sobra(x) => Some(x.clone()),
+                Paso::Permisos(x, _) => Some(x.clone()),
                 Paso::Sacar(_) => None,
             })
             .collect();

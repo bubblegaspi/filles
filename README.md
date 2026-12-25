@@ -15,7 +15,12 @@ Copia, mueve, cambia nombres y borra, y todo se deshace con Ctrl+Z. Sus reglas:
   que parezca acabado.
 - Al mover entre discos, el original se quita cuando la copia ya está escrita, y solo si no cambió mientras tanto.
 
-Lo que viene: discos, comprimidos, «Abrir con» y propiedades; y al final la vista rápida con Espacio.
+- Un comprimido se saca entero o no se saca, siempre en un sitio nuevo. Los que tienen contraseña todavía no.
+
+Los discos sin montar salen apagados en la barra: un clic los monta y entra, y el botón de expulsar los quita. Un doble
+clic en un comprimido lo saca al lado; al comprimir, el final del nombre dice el formato (`.zip`, `.7z`, `.tar.zst`…).
+
+Lo que viene: la vista rápida con Espacio.
 
 | Tecla | Ratón | Qué hace |
 | --- | --- | --- |
@@ -37,6 +42,8 @@ Lo que viene: discos, comprimidos, «Abrir con» y propiedades; y al final la vi
 | | con Ctrl, con Mayús | copiar siempre, mover siempre |
 | | arrastrar a otro programa | llevar una copia |
 | | arrastrar desde otro programa | traer archivos, o una imagen de una página |
+| Alt+Intro | clic derecho | propiedades |
+| | clic derecho | abrir con otro programa, comprimir, extraer |
 | Ctrl+Mayús+C | clic derecho | copiar la ruta |
 | Ctrl+H, F9, F5 | ☰ | ocultos, barra lateral, actualizar |
 
@@ -44,7 +51,8 @@ El orden se recuerda para cada carpeta; la vista y los tamaños, para todas.
 
 ## Instalar
 
-Hace falta [Rust](https://rustup.rs). Para las miniaturas de vídeo y las portadas, `ffmpeg`; para las de PDF, `poppler`.
+Hace falta [Rust](https://rustup.rs). Para los comprimidos, `bsdtar` (libarchive); para montar
+discos, `udisks2`. Para las miniaturas de vídeo y las portadas, `ffmpeg`; para las de PDF, `poppler`.
 
     recursos/instalar.sh             # programa, icono y entrada en el menú, para tu usuario
     recursos/instalar.sh --quitar
@@ -58,6 +66,9 @@ Hace falta [Rust](https://rustup.rs). Para las miniaturas de vídeo y las portad
 - `temas.rs`: los iconos del tema del escritorio. `tipos.rs`: qué es cada archivo, según shared-mime-info.
 - `tareas.rs`: copiar, mover y borrar, cada cosa en su hilo, apuntando cómo se deshace. `papelera.rs`: la de freedesktop.
 - `ordenes.rs`: qué se hace con lo elegido, lo pegado y lo soltado. `cuadros.rs`: las preguntas, los avisos y el avance.
+- `discos.rs`: qué discos hay, según udev, y montarlos con udisks. `comprimidos.rs`: cómo se llama a `bsdtar`.
+- `programas.rs`: los programas instalados y cuál abre cada tipo. `fichas.rs`: los cuadros de «Abrir con» y propiedades.
+- `animar.rs`: los cambios de color y lo que aparece y se va.
 - `arrastre.rs`: arrastrar y el portapapeles en Wayland, que la librería de ventanas no sabe.
 - `lugares.rs`: la barra lateral. Las carpetas fijadas son las de `~/.config/gtk-3.0/bookmarks`, las de Nautilus.
 - `app.rs`: la ventana, el teclado y los archivos. `mandos.rs`: lo de alrededor. `cristal.rs`: el desenfoque.

@@ -4,9 +4,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// De cada icono, su archivo. Solo carpetas, tipos de archivo y discos.
+/// De cada icono, su archivo.
 #[derive(Default)]
 pub struct Tema(HashMap<String, PathBuf>);
+
+/// Lo que se ve siempre. Los de los programas son miles, y solo hacen falta para elegir uno.
+const ARCHIVOS: &[&str] = &["mimetypes", "places", "devices"];
+const PROGRAMAS: &[&str] = &["apps"];
 
 fn casa() -> PathBuf {
     std::env::home_dir().unwrap_or_else(|| "/".into())
@@ -20,15 +24,25 @@ fn elegido() -> String {
 }
 
 impl Tema {
-    pub fn del_escritorio() -> Self {
+    fn bases() -> Vec<PathBuf> {
         let mut bases = vec![casa().join(".local/share/icons"), casa().join(".icons")];
         let datos = std::env::var("XDG_DATA_DIRS").unwrap_or_default();
         let datos = if datos.is_empty() { "/usr/local/share:/usr/share" } else { &datos };
         bases.extend(datos.split(':').map(|d| Path::new(d).join("icons")));
-        Self::cargar(&bases, &elegido())
+        bases
     }
 
-    fn cargar(bases: &[PathBuf], nombre: &str) -> Self {
+    pub fn del_escritorio() -> Self {
+        Self::cargar(&Self::bases(), &elegido(), ARCHIVOS)
+    }
+
+    pub fn de_programas() -> Self {
+        let mut s = Self::cargar(&Self::bases(), &elegido(), PROGRAMAS);
+        s.agregar(Path::new("/usr/share"), vec!["pixmaps".into()], &["pixmaps"]);
+        s
+    }
+
+    fn cargar(bases: &[PathBuf], nombre: &str, que: &[&str]) -> Self {
         let mut s = Self::default();
         let mut cola = vec![nombre.to_owned()];
         let mut i = 0;
@@ -40,7 +54,7 @@ impl Tema {
                     let v = indice.lines().find_map(|l| l.strip_prefix(k)?.trim_start().strip_prefix('='));
                     v.unwrap_or_default().split(',').map(|x| x.trim().to_owned()).filter(|x| !x.is_empty())
                 };
-                s.agregar(&d, valor("Directories").collect());
+                s.agregar(&d, valor("Directories").collect(), que);
                 for h in valor("Inherits") {
                     if !cola.contains(&h) {
                         cola.push(h);
@@ -48,11 +62,15 @@ impl Tema {
                 }
             }
             i += 1;
+            // Los programas dejan ahí el suyo, tenga lo que tenga el tema.
+            if i == cola.len() && que == PROGRAMAS && !cola.iter().any(|c| c == "hicolor") {
+                cola.push("hicolor".into());
+            }
         }
         for ultimo in ["Adwaita", "hicolor"] {
             if !cola.iter().any(|c| c == ultimo) {
                 bases.iter().for_each(|b| {
-                    s.agregar(&b.join(ultimo), vec!["scalable/places".into(), "scalable/mimetypes".into()])
+                    s.agregar(&b.join(ultimo), vec!["scalable/places".into(), "scalable/mimetypes".into()], que)
                 });
             }
         }
@@ -60,15 +78,16 @@ impl Tema {
     }
 
     /// Lo que ya estuviera, de un tema anterior o a mayor tamaño, se queda.
-    fn agregar(&mut self, tema: &Path, mut carpetas: Vec<String>) {
-        carpetas.retain(|c| {
-            ["mimetypes", "places", "devices"].iter().any(|x| c.contains(x))
-                && !c.contains("symbolic")
-                && !c.contains('@')
-        });
+    fn agregar(&mut self, tema: &Path, mut carpetas: Vec<String>, que: &[&str]) {
+        carpetas.retain(|c| que.iter().any(|x| c.contains(x)) && !c.contains("symbolic") && !c.contains('@'));
         let medida = |c: &String| {
             let numero = |p: &str| p.split('x').next().and_then(|n| n.parse::<u32>().ok());
-            if c.contains("scalable") { u32::MAX } else { c.split('/').find_map(numero).unwrap_or(0) }
+            match c.split('/').find_map(numero).unwrap_or(0) {
+                _ if c.contains("scalable") => u32::MAX,
+                // Los enormes tardan en leerse y no se ven mejor.
+                n if n > 256 => 1,
+                n => n,
+            }
         };
         carpetas.sort_by_key(|c| std::cmp::Reverse(medida(c)));
         for c in carpetas {
@@ -107,11 +126,13 @@ mod pruebas {
         )
         .unwrap();
         std::fs::write(d.join("dos/index.theme"), "[Icon Theme]\nDirectories=mimetypes/48,places/48\n").unwrap();
-        let t = super::Tema::cargar(std::slice::from_ref(&d), "uno");
+        let t = super::Tema::cargar(std::slice::from_ref(&d), "uno", super::ARCHIVOS);
         let de = |n: &str| t.buscar(&["nada".into(), n.into()]).map(|r| r.strip_prefix(&d).unwrap().to_owned());
         assert_eq!(de("folder").unwrap(), std::path::Path::new("uno/places/scalable/folder.svg"));
         assert_eq!(de("text-plain").unwrap(), std::path::Path::new("dos/mimetypes/48/text-plain.png"));
         assert_eq!(de("x"), None);
+        let t = super::Tema::cargar(std::slice::from_ref(&d), "uno", super::PROGRAMAS);
+        assert!(t.buscar(&["x".into()]).is_some() && t.buscar(&["folder".into()]).is_none());
         std::fs::remove_dir_all(d).unwrap();
     }
 }

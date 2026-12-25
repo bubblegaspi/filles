@@ -8,13 +8,14 @@ use crate::cristal::Cristal;
 use crate::cuadros::{Cuadro, Que};
 use crate::dibujos::Dibujos;
 use crate::discos::{self, Disco};
-use crate::idioma::t;
+use crate::idioma::{espanol, t};
 use crate::leer::{Entrada, Orden, Por};
 use crate::lugares::{self, Lugar};
 use crate::mandos::Menu;
 use crate::mirar::Mirador;
 use crate::ordenes::{Obras, entre_comillas};
 use crate::pestana::Pestana;
+use crate::programas::Programa;
 use crate::tema::{self, Vigia};
 use crate::texto::{fecha, peso};
 use crate::tipos::descripcion;
@@ -70,6 +71,9 @@ pub enum Accion {
     Nueva,
     Extraer,
     Comprimir,
+    AbrirCon,
+    /// De lo elegido, si no se dice otra cosa.
+    Propiedades(Vec<PathBuf>),
     Deshacer,
     Rehacer,
     CopiarRuta,
@@ -428,6 +432,8 @@ impl App {
             Accion::Renombrar => self.pedir_nombre(false),
             Accion::Nueva => self.pedir_nombre(true),
             Accion::Extraer => self.extraer(ctx),
+            Accion::AbrirCon => self.pedir_con(ctx),
+            Accion::Propiedades(v) => self.propiedades(v),
             Accion::Comprimir => self.pedir_comprimir(),
             Accion::Deshacer => self.deshacer(ctx, false),
             Accion::Rehacer => self.deshacer(ctx, true),
@@ -481,18 +487,37 @@ impl App {
 
     /// Con el programa que tenga puesto el sistema para ese tipo.
     fn lanzar(&self, ctx: &Context, e: &Entrada) {
-        let (mandar, ctx) = (self.avisos.0.clone(), ctx.clone());
-        let (ruta, nombre) = (e.ruta.clone(), e.nombre.clone());
+        let no = format!("{} «{}»", t("No hay ningún programa que abra", "There is no program to open"), e.nombre);
+        self.gio(ctx, "open", vec![e.ruta.clone()], e.ruta.parent(), no);
+    }
+
+    pub fn lanzar_con(&self, ctx: &Context, a: &Programa, de: Vec<PathBuf>) {
+        let no = format!("{} {}", t("No se pudo abrir", "Could not open"), a.nombre);
+        let aqui = de.first().and_then(|r| r.parent()).map(Path::to_owned);
+        self.gio(ctx, "launch", std::iter::once(a.archivo.clone()).chain(de).collect(), aqui.as_deref(), no);
+    }
+
+    /// Desde ahora, ese tipo se abre con ese programa, aquí y en los demás.
+    pub fn usar_siempre(&mut self, ctx: &Context, tipo: &str, a: &Programa) {
+        let no = t("No se pudo cambiar el programa", "Could not change the program").to_owned();
+        self.gio(ctx, "mime", vec![tipo.into(), a.id.clone().into()], None, no);
+        self.avisar(match espanol() {
+            true => format!("Desde ahora se abre con {}", a.nombre),
+            false => format!("From now on it opens with {}", a.nombre),
+        });
+    }
+
+    fn gio(&self, ctx: &Context, orden: &'static str, con: Vec<PathBuf>, en: Option<&Path>, no: String) {
+        let (mandar, ctx, en) = (self.avisos.0.clone(), ctx.clone(), en.map(Path::to_owned));
         std::thread::spawn(move || {
             let mut c = Command::new("gio");
-            c.arg("open").arg(&ruta).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-            if let Some(d) = ruta.parent() {
+            c.arg(orden).args(&con).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            if let Some(d) = en {
                 c.current_dir(d);
             }
             // En su propio grupo: que siga abierto al cerrar esta ventana.
             if !c.process_group(0).status().is_ok_and(|s| s.success()) {
-                let no = t("No hay ningún programa que abra", "There is no program to open");
-                _ = mandar.send(format!("{no} «{nombre}»"));
+                _ = mandar.send(no);
                 ctx.request_repaint();
             }
         });
@@ -577,6 +602,7 @@ impl App {
                     }
                     // Al escribir una ruta, lo demás es del campo.
                     _ if ruta_a_medias => return true,
+                    Key::Enter if m.alt => Propiedades(vec![]),
                     Key::Enter => Abrir(ctrl),
                     Key::Z if ctrl && m.shift => Rehacer,
                     Key::Y if ctrl => Rehacer,

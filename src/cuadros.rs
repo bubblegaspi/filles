@@ -1,9 +1,10 @@
 //! Lo que pregunta o cuenta la ventana mientras cambia archivos: los nombres, los repetidos, la papelera y el avance.
 
-use crate::animar::{aparecer, mezcla, suave};
+use crate::animar::{aparecer, suave};
 use crate::app::{Accion, App};
 use crate::comprimidos::con_final;
-use crate::iconos::{Icono, dibujar};
+use crate::fichas::{Con, Datos};
+use crate::iconos::Icono;
 use crate::idioma::{espanol, t};
 use crate::leer::Entrada;
 use crate::lugares::papelera;
@@ -19,8 +20,8 @@ use eframe::egui::{
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const BOTON: f32 = 34.0;
-const BORDE: f32 = 20.0;
+pub const BOTON: f32 = 34.0;
+pub const BORDE: f32 = 20.0;
 /// Lo que dura menos no se enseña: solo distraería.
 const TARDA: Duration = Duration::from_millis(300);
 const SE_APAGA: Duration = Duration::from_millis(220);
@@ -46,6 +47,9 @@ pub enum Cuadro {
     /// Con `true`, es todo lo que hay en la papelera.
     Destruir(Vec<PathBuf>, bool),
     Fallos(Vec<(PathBuf, String)>),
+    /// Con qué programa abrir algo.
+    Con(Box<Con>),
+    Datos(Box<Datos>),
     Cerrar,
 }
 
@@ -58,7 +62,7 @@ impl Cuadro {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Estilo {
+pub enum Estilo {
     Normal,
     Principal,
     Peligro,
@@ -71,7 +75,7 @@ impl App {
     }
 
     /// Un cuadro en medio que tapa lo demás. `dentro` recibe el sitio que tiene.
-    fn modal<R>(&self, ctx: &Context, zona: Rect, medida: Vec2, dentro: impl FnOnce(&mut Ui, Rect) -> R) -> R {
+    pub fn modal<R>(&self, ctx: &Context, zona: Rect, medida: Vec2, dentro: impl FnOnce(&mut Ui, Rect) -> R) -> R {
         let area = Area::new(Id::unique("cuadro")).order(Order::Foreground).fixed_pos(zona.min).constrain(false);
         let salida = area.fade_in(false).show(ctx, |ui| {
             ui.set_opacity(aparecer(ctx, Id::unique("cuadro")));
@@ -85,7 +89,7 @@ impl App {
     }
 
     /// Los botones de abajo, a la derecha. Devuelve el pulsado.
-    fn botones(&self, ui: &Ui, r: Rect, cuales: &[(&str, Estilo)]) -> Option<usize> {
+    pub fn botones(&self, ui: &Ui, r: Rect, cuales: &[(&str, Estilo)]) -> Option<usize> {
         let tema = self.vigia.tema;
         let mut x = r.right();
         let mut pulsado = None;
@@ -126,6 +130,8 @@ impl App {
             Cuadro::Nombre { .. } => self.un_nombre(ctx, zona, c),
             Cuadro::Destruir(v, todo) => self.para_siempre(ctx, zona, v, todo),
             Cuadro::Fallos(v) => self.fallos(ctx, zona, v),
+            Cuadro::Con(c) => self.abrir_con(ctx, zona, c),
+            Cuadro::Datos(d) => self.datos(ctx, zona, d),
             Cuadro::Cerrar => self.al_cerrar(ctx, zona),
         };
         // Lo que se haya hecho puede haber abierto otro.
@@ -368,24 +374,8 @@ impl App {
             }
             poner(&pintor, recortado(&pintor, nota, 12.5, tema.tenue, r.width()), r.left(), y + 8.0);
             if *mas {
-                let caja = Rect::from_min_size(pos2(r.left() - 4.0, y + 22.0), vec2(r.width(), 26.0));
-                let texto = recortado(
-                    &pintor,
-                    t("Lo mismo con los demás", "Do the same with the rest"),
-                    13.5,
-                    tema.texto,
-                    400.0,
-                );
-                let caja = caja.with_max_x(caja.left() + texto.size().x + 40.0);
-                let resp = ui.interact(caja, ui.scope_id().with("todos"), Sense::click());
-                self.resaltar(ui, &resp, caja);
-                let c = Rect::from_center_size(pos2(caja.left() + 14.0, caja.center().y), Vec2::splat(17.0));
-                let puesto = suave(ui.ctx(), resp.id.with("puesto"), para_todos);
-                let raya = Stroke::new(1.5, mezcla(tema.tenue, tema.acento, puesto));
-                pintor.rect(c, 4.0, tema.acento.gamma_multiply(puesto), raya, egui::StrokeKind::Inside);
-                dibujar(&pintor, Icono::Hecho, c.center(), tema.en_acento.gamma_multiply(puesto));
-                poner(&pintor, texto, caja.left() + 30.0, caja.center().y);
-                para_todos ^= resp.clicked();
+                let texto = t("Lo mismo con los demás", "Do the same with the rest");
+                para_todos ^= self.casilla(ui, pos2(r.left() - 4.0, y + 22.0), texto, para_todos);
             }
             self.botones(ui, r, &botones)
         });

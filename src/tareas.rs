@@ -57,6 +57,8 @@ pub enum Paso {
     Sobra(PathBuf),
     /// Está en la papelera con esta nota.
     Sacar(PathBuf),
+    /// Los que tenía.
+    Permisos(PathBuf, u32),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -170,7 +172,7 @@ impl Tarea {
             Pedido::Tirar(v) | Pedido::Recuperar(v) | Pedido::Destruir(v) => v.iter().any(dentro),
             Pedido::Deshacer(Hecho(v)) => v.iter().any(|p| match p {
                 Paso::Volver { de, a } => dentro(de) || dentro(a),
-                Paso::Sobra(r) | Paso::Sacar(r) => dentro(r),
+                Paso::Sobra(r) | Paso::Sacar(r) | Paso::Permisos(r, _) => dentro(r),
             }),
         }
     }
@@ -370,6 +372,12 @@ impl<'a> Obra<'a> {
             Paso::Sobra(r) => {
                 let nota = self.papelera.echar(&r)?;
                 self.r.hecho.0.push(Paso::Sacar(nota));
+                Ok(())
+            }
+            Paso::Permisos(r, modo) => {
+                let antes = std::fs::symlink_metadata(&r)?.permissions().mode() & 0o7777;
+                std::fs::set_permissions(&r, Permissions::from_mode(modo))?;
+                self.r.hecho.0.push(Paso::Permisos(r, antes));
                 Ok(())
             }
             Paso::Sacar(nota) => self.sacar(&nota, false),
@@ -804,7 +812,7 @@ impl Lugar for Paso {
     fn lugar(&self) -> &Path {
         match self {
             Self::Volver { de, .. } => de,
-            Self::Sobra(r) | Self::Sacar(r) => r,
+            Self::Sobra(r) | Self::Sacar(r) | Self::Permisos(r, _) => r,
         }
     }
 }
@@ -1118,6 +1126,19 @@ mod pruebas {
         bsdtar(&["-cf", "x.txt.gz", "--format", "raw", "-z", "nota.txt"]);
         assert_eq!(extraer("x.txt.gz").nuevas, [d.join("x.txt")]);
         assert_eq!(std::fs::read_to_string(d.join("x.txt")).unwrap(), "abc");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn los_permisos_van_y_vuelven() {
+        let d = con("permisos", &["x"]);
+        let modo = || std::fs::metadata(d.join("x")).unwrap().permissions().mode() & 0o777;
+        let antes = modo();
+        std::fs::set_permissions(d.join("x"), Permissions::from_mode(0o555)).unwrap();
+        let otra_vez = deshacer(&d, Hecho(vec![Paso::Permisos(d.join("x"), antes)]));
+        assert_eq!(modo(), antes);
+        deshacer(&d, otra_vez);
+        assert_eq!(modo(), 0o555);
         std::fs::remove_dir_all(d).unwrap();
     }
 }

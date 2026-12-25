@@ -7,7 +7,7 @@ use crate::comprimidos::se_extrae;
 use crate::iconos::{Icono, dibujar};
 use crate::idioma::t;
 use crate::leer::Por;
-use crate::lugares::{casa, papelera};
+use crate::lugares::{Lugar, casa, papelera};
 use crate::ordenes::en_papelera;
 use crate::texto::peso;
 use eframe::egui::{
@@ -37,22 +37,29 @@ const TINTE: f32 = 0.74;
 enum Cual {
     Archivos,
     Opciones,
+    /// Algo de la barra de la izquierda.
+    Lugar,
 }
 
 pub struct Menu {
     en: Pos2,
     cual: Cual,
+    lugar: Option<Lugar>,
     /// El clic que lo abrió no debe cerrarlo.
     nuevo: bool,
 }
 
 impl Menu {
     pub fn archivos(en: Pos2) -> Self {
-        Self { en, cual: Cual::Archivos, nuevo: true }
+        Self { en, cual: Cual::Archivos, lugar: None, nuevo: true }
     }
 
     pub fn opciones(en: Pos2) -> Self {
-        Self { en, cual: Cual::Opciones, nuevo: true }
+        Self { en, cual: Cual::Opciones, lugar: None, nuevo: true }
+    }
+
+    fn lugar(en: Pos2, l: Lugar) -> Self {
+        Self { en, cual: Cual::Lugar, lugar: Some(l), nuevo: true }
     }
 }
 
@@ -201,6 +208,11 @@ impl App {
                 let aqui = suave(ui.ctx(), resp.id.with("aquí"), este);
                 p.rect_filled(r, 8.0, tema.acento.gamma_multiply(0.18 * aqui));
                 self.resaltar(ui, &resp, r);
+                if resp.secondary_clicked()
+                    && let Some(x) = resp.interact_pointer_pos()
+                {
+                    self.menu = Some(Menu::lugar(x, l.clone()));
+                }
                 let c = pos2(r.left() + 20.0, r.center().y);
                 // Un disco sin montar está ahí, pero apagado.
                 let ver = 1.0 - 0.5 * suave(ui.ctx(), resp.id.with("apagado"), sin_montar);
@@ -573,6 +585,32 @@ impl App {
                 Boton(t("Deshacer", "Undo"), "Ctrl+Z", false, Accion::Deshacer),
             ];
         }
+        if let Some(l) = self.menu.as_ref().and_then(|m| m.lugar.clone()) {
+            let boton = |texto, a| Boton(texto, "", false, a);
+            let mut v = vec![];
+            match &l.disco {
+                Some(d) if d.montado.is_none() => {
+                    return vec![boton(t("Montar y abrir", "Mount and open"), Accion::Montar(d.clone()))];
+                }
+                _ => {
+                    v.push(boton(t("Abrir", "Open"), Accion::Ir(l.ruta.clone())));
+                    v.push(boton(t("Abrir en otra pestaña", "Open in a new tab"), Accion::EnPestana(l.ruta.clone())));
+                }
+            }
+            if let Some(d) = l.disco.filter(|d| d.aparato.is_some()) {
+                let texto = if d.usb { t("Quitar sin peligro", "Safely remove") } else { t("Desmontar", "Unmount") };
+                v.push(boton(texto, Accion::Quitar(d)));
+            }
+            if l.ruta == papelera() {
+                v.push(boton(t("Vaciar la papelera", "Empty the trash"), Accion::Vaciar));
+            }
+            v.extend([Raya, boton(t("Propiedades", "Properties"), Accion::Propiedades(vec![l.ruta]))]);
+            return v;
+        }
+        let datos = || {
+            let atajo = t("Alt+Intro", "Alt+Enter");
+            Boton(t("Propiedades", "Properties"), atajo, false, Accion::Propiedades(vec![]))
+        };
         let v = self.p().que_hay_elegido();
         let copiar =
             Boton(t("Copiar la ruta", "Copy path"), t("Ctrl+Mayús+C", "Ctrl+Shift+C"), false, Accion::CopiarRuta);
@@ -599,10 +637,15 @@ impl App {
                 Raya,
                 Boton(t("Archivos ocultos", "Hidden files"), "Ctrl+H", self.ajustes.ocultas, Accion::Ocultas),
                 Boton(t("Actualizar", "Reload"), "F5", false, Accion::Recargar),
+                Raya,
+                datos(),
             ]);
             return l;
         }
         let mut l = vec![Boton(t("Abrir", "Open"), t("Intro", "Enter"), false, Accion::Abrir(false))];
+        if !tirada && v.iter().all(|e| !e.carpeta) {
+            l.push(Boton(t("Abrir con…", "Open with…"), "", false, Accion::AbrirCon));
+        }
         if v.iter().any(|e| e.carpeta) {
             l.push(Boton(
                 t("Abrir en otra pestaña", "Open in a new tab"),
@@ -639,6 +682,7 @@ impl App {
             l.push(Boton(t("Comprimir…", "Compress…"), "", false, Accion::Comprimir));
             l.push(Boton(t("Mandar a la papelera", "Move to the trash"), supr, false, Accion::Tirar));
         }
+        l.extend([Raya, datos()]);
         l
     }
 
@@ -653,7 +697,7 @@ impl App {
         // El de opciones cuelga de su botón; el otro sale donde está el ratón, siempre entero dentro de la ventana.
         let x = if cual == Cual::Opciones { en.x - medida.x } else { en.x };
         let x = x.min(zona.right() - medida.x - 6.0).max(zona.left() + 6.0);
-        let y = if cual == Cual::Archivos && en.y + medida.y > zona.bottom() - 6.0 { en.y - medida.y } else { en.y };
+        let y = if cual != Cual::Opciones && en.y + medida.y > zona.bottom() - 6.0 { en.y - medida.y } else { en.y };
         let r = Rect::from_min_size(pos2(x, y.max(zona.top() + 6.0)), medida);
         let mut hacer = None;
         let area =
@@ -702,7 +746,7 @@ impl App {
         let nuevo = self.menu.as_mut().is_some_and(|m| std::mem::take(&mut m.nuevo));
         let fuera = ctx.input(|i| i.pointer.any_pressed() && !i.pointer.latest_pos().is_some_and(|p| r.contains(p)));
         // En el de opciones se suelen tocar varias cosas seguidas.
-        if fuera && !nuevo || hacer.is_some() && cual == Cual::Archivos {
+        if fuera && !nuevo || hacer.is_some() && cual != Cual::Opciones {
             self.menu = None;
         }
         hacer

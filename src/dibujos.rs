@@ -20,6 +20,8 @@ const GUARDADOS: usize = 24_000_000;
 pub enum Que {
     /// Los nombres que puede tener, por orden. Con `true` es de la barra, que tiene su propio tamaño a la vez.
     Icono(Arc<[String]>, bool),
+    /// El nombre del suyo, o la ruta.
+    Programa(Arc<str>),
     Miniatura(PathBuf, Option<SystemTime>, Arc<str>),
 }
 
@@ -65,6 +67,15 @@ fn abrir(m: &Mutex<Comun>) -> MutexGuard<'_, Comun> {
 fn tema() -> &'static Tema {
     static T: OnceLock<Tema> = OnceLock::new();
     T.get_or_init(Tema::del_escritorio)
+}
+
+fn de_programa(nombre: &str) -> Option<&Path> {
+    static T: OnceLock<Tema> = OnceLock::new();
+    if nombre.starts_with('/') {
+        return Some(Path::new(nombre));
+    }
+    let nombres = [nombre.to_owned(), nombre.to_lowercase(), "application-x-executable".into()];
+    T.get_or_init(Tema::de_programas).buscar(&nombres).or_else(|| tema().buscar(&nombres))
 }
 
 impl Dibujos {
@@ -181,6 +192,7 @@ fn trabajar((comun, hay): &(Mutex<Comun>, Condvar), ctx: &Context) {
         drop(c);
         let imagen = match &que {
             Que::Icono(nombres, _) => tema().buscar(nombres).and_then(|r| icono(r, lado)),
+            Que::Programa(n) => de_programa(n).and_then(|r| icono(r, lado)),
             Que::Miniatura(ruta, fecha, tipo) => miniaturas::hacer(ruta, tipo, *fecha, lado),
         };
         c = abrir(comun);
