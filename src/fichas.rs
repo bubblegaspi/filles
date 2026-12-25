@@ -191,6 +191,47 @@ impl App {
         resp.clicked()
     }
 
+    pub fn una_clave(&mut self, ctx: &Context, zona: Rect, c: Cuadro) -> Option<Cuadro> {
+        let Cuadro::Clave { de, a, mut texto, mut mala, mut ver } = c else { return None };
+        let tema = self.vigia.tema;
+        let (enter, esc) = ctx.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+        let titulo = match (de.len(), espanol()) {
+            (1, true) => format!("{} tiene contraseña", entre_comillas(&de[0])),
+            (1, false) => format!("{} has a password", entre_comillas(&de[0])),
+            (n, true) => format!("{n} comprimidos tienen contraseña"),
+            (n, false) => format!("{n} archives have a password"),
+        };
+        let alto = 2.0 * BORDE + 32.0 + BOTON + 40.0 + 14.0 + BOTON;
+        let pulsado = self.modal(ctx, zona, vec2((zona.width() - 32.0).min(400.0), alto), |ui, r| {
+            let p = ui.painter().clone();
+            poner(&p, recortado(&p, titulo, 16.0, tema.texto, r.width()), r.left(), r.top() + 10.0);
+            let campo = Rect::from_min_size(pos2(r.left(), r.top() + 32.0), vec2(r.width(), BOTON));
+            p.rect_filled(campo, 8.0, tema.texto.gamma_multiply(0.1));
+            if texto.is_empty() {
+                let pista = if mala { t("Esa no es", "That is not it") } else { t("Contraseña", "Password") };
+                poner(&p, recortado(&p, pista, 13.5, tema.tenue, 300.0), campo.left() + 10.0, campo.center().y);
+            }
+            let id = Id::unique("contraseña");
+            let resp = ui.put(campo.shrink2(vec2(10.0, 8.0)), editor(&mut texto, id).password(!ver));
+            resp.request_focus();
+            mala &= !resp.changed();
+            ver ^= self.casilla(ui, pos2(r.left() - 4.0, campo.bottom() + 8.0), t("Mostrarla", "Show it"), ver);
+            self.botones(
+                ui,
+                r,
+                &[(t("Cancelar", "Cancel"), Estilo::Normal), (t("Extraer", "Extract"), Estilo::Principal)],
+            )
+        });
+        if esc || pulsado == Some(0) {
+            return None;
+        }
+        if (enter || pulsado == Some(1)) && !texto.is_empty() {
+            self.extraer_con(ctx, de, a, texto);
+            return None;
+        }
+        Some(Cuadro::Clave { de, a, texto, mala, ver })
+    }
+
     pub fn pedir_con(&mut self, ctx: &Context) {
         let v = self.p().que_hay_elegido();
         let archivos: Vec<_> = v.iter().filter(|e| !e.carpeta).collect();

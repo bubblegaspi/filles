@@ -47,6 +47,14 @@ pub enum Cuadro {
     /// Con `true`, es todo lo que hay en la papelera.
     Destruir(Vec<PathBuf>, bool),
     Fallos(Vec<(PathBuf, String)>),
+    /// La contraseña de esos comprimidos, que se sacan en `a`. `mala`: la de antes no era.
+    Clave {
+        de: Vec<PathBuf>,
+        a: PathBuf,
+        texto: String,
+        mala: bool,
+        ver: bool,
+    },
     /// Con qué programa abrir algo.
     Con(Box<Con>),
     Datos(Box<Datos>),
@@ -130,6 +138,7 @@ impl App {
             Cuadro::Nombre { .. } => self.un_nombre(ctx, zona, c),
             Cuadro::Destruir(v, todo) => self.para_siempre(ctx, zona, v, todo),
             Cuadro::Fallos(v) => self.fallos(ctx, zona, v),
+            Cuadro::Clave { .. } => self.una_clave(ctx, zona, c),
             Cuadro::Con(c) => self.abrir_con(ctx, zona, c),
             Cuadro::Datos(d) => self.datos(ctx, zona, d),
             Cuadro::Cerrar => self.al_cerrar(ctx, zona),

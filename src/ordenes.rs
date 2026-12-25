@@ -261,9 +261,13 @@ impl App {
             if en_papelera(&a) {
                 self.avisar(t("Sácalo antes de la papelera", "Take it out of the trash first"));
             } else {
-                self.empezar(ctx, Pedido::Extraer { de, a }, Va::Nueva);
+                self.empezar(ctx, Pedido::Extraer { de, a, clave: None }, Va::Nueva);
             }
         }
+    }
+
+    pub fn extraer_con(&mut self, ctx: &Context, de: Vec<PathBuf>, a: PathBuf, clave: String) {
+        self.empezar(ctx, Pedido::Extraer { de, a, clave: Some(clave) }, Va::Nueva);
     }
 
     pub fn pedir_comprimir(&mut self) {
@@ -464,6 +468,10 @@ impl App {
             .collect();
         self.apuntar(r.hecho, va);
         self.fallaron(r.fallos);
+        if let (Pedido::Extraer { a, .. }, false) = (&pedido, r.con_clave.is_empty() || r.cancelada) {
+            let (de, a, mala) = (r.con_clave, a.clone(), r.clave_mala);
+            self.obras.cuadro.get_or_insert(Cuadro::Clave { de, a, texto: String::new(), mala, ver: false });
+        }
         self.p().cambio(None, None);
         self.p().senalar(devueltas.into_iter().filter(|r| r.parent() == Some(&aqui)).collect());
         self.p().pedir(repintar(ctx));

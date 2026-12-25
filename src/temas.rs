@@ -47,18 +47,28 @@ impl Tema {
         let mut cola = vec![nombre.to_owned()];
         let mut i = 0;
         while i < cola.len() {
-            for base in bases {
-                let d = base.join(&cola[i]);
-                let Ok(indice) = std::fs::read_to_string(d.join("index.theme")) else { continue };
-                let valor = |k: &str| {
-                    let v = indice.lines().find_map(|l| l.strip_prefix(k)?.trim_start().strip_prefix('='));
-                    v.unwrap_or_default().split(',').map(|x| x.trim().to_owned()).filter(|x| !x.is_empty())
-                };
-                s.agregar(&d, valor("Directories").collect(), que);
-                for h in valor("Inherits") {
-                    if !cola.contains(&h) {
-                        cola.push(h);
+            // Un tema puede estar repartido, y el índice venir solo en una parte: el del usuario casi nunca lo trae.
+            let indices: Vec<_> = bases
+                .iter()
+                .filter_map(|b| std::fs::read_to_string(b.join(&cola[i]).join("index.theme")).ok())
+                .collect();
+            let valor = |k: &str| -> Vec<String> {
+                let suyos = indices
+                    .iter()
+                    .filter_map(|t| t.lines().find_map(|l| l.strip_prefix(k)?.trim_start().strip_prefix('=')));
+                let mut v = vec![];
+                for x in suyos.flat_map(|v| v.split(',')).map(str::trim).filter(|x| !x.is_empty()) {
+                    if !v.iter().any(|y| y == x) {
+                        v.push(x.to_owned());
                     }
+                }
+                v
+            };
+            let suyas = valor("Directories");
+            bases.iter().for_each(|b| s.agregar(&b.join(&cola[i]), suyas.clone(), que));
+            for h in valor("Inherits") {
+                if !cola.contains(&h) {
+                    cola.push(h);
                 }
             }
             i += 1;
@@ -133,6 +143,18 @@ mod pruebas {
         assert_eq!(de("x"), None);
         let t = super::Tema::cargar(std::slice::from_ref(&d), "uno", super::PROGRAMAS);
         assert!(t.buscar(&["x".into()]).is_some() && t.buscar(&["folder".into()]).is_none());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn lo_del_usuario_vale_aunque_no_traiga_indice() {
+        let d = crate::leer::pruebas::con(
+            "temas-partidos",
+            &["suyo/hicolor/apps/64/mio.png", "todos/hicolor/apps/64/x.png"],
+        );
+        std::fs::write(d.join("todos/hicolor/index.theme"), "[Icon Theme]\nDirectories=apps/64\n").unwrap();
+        let t = super::Tema::cargar(&[d.join("suyo"), d.join("todos")], "nada", super::PROGRAMAS);
+        assert!(t.buscar(&["mio".into()]).is_some() && t.buscar(&["x".into()]).is_some());
         std::fs::remove_dir_all(d).unwrap();
     }
 }

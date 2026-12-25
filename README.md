@@ -15,7 +15,7 @@ Copia, mueve, cambia nombres y borra, y todo se deshace con Ctrl+Z. Sus reglas:
   que parezca acabado.
 - Al mover entre discos, el original se quita cuando la copia ya está escrita, y solo si no cambió mientras tanto.
 
-- Un comprimido se saca entero o no se saca, siempre en un sitio nuevo. Los que tienen contraseña todavía no.
+- Un comprimido se saca entero o no se saca, siempre en un sitio nuevo.
 
 Los discos sin montar salen apagados en la barra: un clic los monta y entra, y el botón de expulsar los quita. Un doble
 clic en un comprimido lo saca al lado; al comprimir, el final del nombre dice el formato (`.zip`, `.7z`, `.tar.zst`…).
@@ -51,8 +51,8 @@ El orden se recuerda para cada carpeta; la vista y los tamaños, para todas.
 
 ## Instalar
 
-Hace falta [Rust](https://rustup.rs). Para los comprimidos, `bsdtar` (libarchive); para montar
-discos, `udisks2`. Para las miniaturas de vídeo y las portadas, `ffmpeg`; para las de PDF, `poppler`.
+Hace falta [Rust](https://rustup.rs). Para los comprimidos, `bsdtar` (libarchive), y `7zip` si son 7z o rar con
+contraseña; para montar discos, `udisks2`. Para las miniaturas de vídeo y las portadas, `ffmpeg`; para las de PDF, `poppler`.
 
     recursos/instalar.sh             # programa, icono y entrada en el menú, para tu usuario
     recursos/instalar.sh --quitar

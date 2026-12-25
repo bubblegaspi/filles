@@ -37,6 +37,7 @@ pub enum Pedido {
     Extraer {
         de: Vec<PathBuf>,
         a: PathBuf,
+        clave: Option<String>,
     },
     /// Todo en un archivo nuevo, `a`.
     Comprimir {
@@ -87,6 +88,9 @@ pub struct Resultado {
     /// Lo que hay ahora donde antes no había.
     pub nuevas: Vec<PathBuf>,
     pub fallos: Vec<(PathBuf, String)>,
+    /// Los comprimidos que no se sacaron porque piden contraseña, y si se dio una que no era.
+    pub con_clave: Vec<PathBuf>,
+    pub clave_mala: bool,
     pub cancelada: bool,
 }
 
@@ -166,7 +170,7 @@ impl Tarea {
     pub fn toca(&self, carpeta: &Path) -> bool {
         let dentro = |r: &PathBuf| r.starts_with(carpeta);
         match &self.pedido {
-            Pedido::Llevar { de, a, .. } | Pedido::Extraer { de, a } | Pedido::Comprimir { de, a } => {
+            Pedido::Llevar { de, a, .. } | Pedido::Extraer { de, a, .. } | Pedido::Comprimir { de, a } => {
                 dentro(a) || de.iter().any(dentro)
             }
             Pedido::Tirar(v) | Pedido::Recuperar(v) | Pedido::Destruir(v) => v.iter().any(dentro),
@@ -327,9 +331,9 @@ impl<'a> Obra<'a> {
                 borrar_del_todo(&r)?;
                 nota.map_or(Ok(()), std::fs::remove_file)
             }),
-            Pedido::Extraer { de, a } => {
+            Pedido::Extraer { de, a, clave } => {
                 abrir(self.avance).total = de.iter().map(|r| self.medir(r)).sum();
-                self.cada_una(de, |s, r| s.extraer(&r, &a));
+                self.cada_una(de, |s, r| s.extraer(&r, &a, clave.as_deref()));
             }
             Pedido::Comprimir { de, a } => {
                 abrir(self.avance).total = de.iter().map(|r| self.medir(r)).sum();
@@ -598,9 +602,9 @@ impl<'a> Obra<'a> {
     }
 
     /// Ejecuta algo contando lo que lleva leído, según `leido`, de los `tam` que son.
-    fn correr(&mut self, c: Command, tam: u64, leido: &dyn Fn(u32) -> Option<u64>) -> Hacer {
+    fn correr(&mut self, c: Command, clave: Option<&str>, tam: u64, leido: &dyn Fn(u32) -> Option<u64>) -> Hacer {
         let (mut antes, fin) = (0, self.fin);
-        let hecho = comprimidos::correr(c, &|| !fin.load(Relaxed), &mut |pid| {
+        let hecho = comprimidos::correr(c, clave, &|| !fin.load(Relaxed), &mut |pid| {
             // Sin llegar al total: decir que ha acabado le toca a quien lo sabe.
             let va = leido(pid).unwrap_or(0).min(tam - tam / 100);
             self.avanzar(va.saturating_sub(antes), 0);
@@ -614,13 +618,13 @@ impl<'a> Obra<'a> {
 
     /// Se saca en una carpeta escondida. Si dentro solo hay una cosa, esa es la que queda; si no, la carpeta, con el
     /// nombre del archivo.
-    fn extraer(&mut self, de: &Path, a: &Path) -> Hacer {
-        let de = &std::fs::canonicalize(de)?;
+    fn extraer(&mut self, dicho: &Path, a: &Path, clave: Option<&str>) -> Hacer {
+        let de = &std::fs::canonicalize(dicho)?;
         let como = a.join(comprimidos::sin_final(de.file_name().unwrap_or_default()));
         let parte = parte_de(&como);
         std::fs::create_dir(&parte)?;
-        let hecho = comprimidos::orden_extraer(de, &parte)
-            .and_then(|c| self.correr(c, self.medir(de), &|pid| comprimidos::leido_de(pid, de)))
+        let hecho = comprimidos::orden_extraer(de, &parte, clave.is_some())
+            .and_then(|c| self.correr(c, clave, self.medir(de), &|pid| comprimidos::leido_de(pid, de)))
             .and_then(|()| {
                 let dentro: Vec<_> = std::fs::read_dir(&parte)?.flatten().map(|e| e.path()).collect();
                 let (sale, sitio) = match dentro.as_slice() {
@@ -640,6 +644,14 @@ impl<'a> Obra<'a> {
         if hay(&parte) {
             _ = borrar_del_todo(&parte);
         }
+        // No es un fallo: falta preguntarla.
+        if let Err(e) = &hecho
+            && let Some(c) = e.get_ref().and_then(|e| e.downcast_ref::<comprimidos::Clave>())
+        {
+            self.r.con_clave.push(dicho.to_owned());
+            self.r.clave_mala |= c.mala;
+            return Ok(());
+        }
         hecho
     }
 
@@ -653,7 +665,7 @@ impl<'a> Obra<'a> {
         let c = comprimidos::orden_comprimir(de, &parte, &a.to_string_lossy());
         // Aparte: `correr` también necesita el avance.
         let total = abrir(self.avance).total;
-        let hecho = self.correr(c, total, &comprimidos::leido).and_then(|()| self.estrenar(&parte, a));
+        let hecho = self.correr(c, None, total, &comprimidos::leido).and_then(|()| self.estrenar(&parte, a));
         if hecho.is_err() {
             _ = std::fs::remove_file(&parte);
         }
@@ -1079,7 +1091,9 @@ mod pruebas {
             let a = d.join(format!("todo{f}"));
             let r = hacer(&d, Pedido::Comprimir { de: de(), a: a.clone() }, Respuesta::Saltar, false).0;
             assert_eq!((r.fallos, &r.nuevas), (vec![], &vec![a.clone()]), "{f}");
-            let r = hacer(&d, Pedido::Extraer { de: vec![a.clone()], a: d.clone() }, Respuesta::Saltar, false).0;
+            let r =
+                hacer(&d, Pedido::Extraer { de: vec![a.clone()], a: d.clone(), clave: None }, Respuesta::Saltar, false)
+                    .0;
             assert_eq!((r.fallos, &r.nuevas), (vec![], &vec![d.join("todo")]), "{f}");
             let leer = |n: &str| std::fs::read_to_string(d.join("todo").join(n)).unwrap();
             assert_eq!(["x/ñu.txt", "x/sub/b", "-raro", "@otro"].map(leer), ["uno", "dos", "tres", "4"], "{f}");
@@ -1089,7 +1103,8 @@ mod pruebas {
         // Una sola cosa dentro no necesita otra carpeta, y si ya está se le busca otro nombre.
         let a = d.join("solo.zip");
         hacer(&d, Pedido::Comprimir { de: vec![d.join("x")], a: a.clone() }, Respuesta::Saltar, false);
-        let r = hacer(&d, Pedido::Extraer { de: vec![a.clone()], a: d.clone() }, Respuesta::Saltar, false).0;
+        let r =
+            hacer(&d, Pedido::Extraer { de: vec![a.clone()], a: d.clone(), clave: None }, Respuesta::Saltar, false).0;
         assert_eq!(r.nuevas, [d.join("x (2)")]);
         let r = hacer(&d, Pedido::Comprimir { de: vec![d.join("x")], a }, Respuesta::Saltar, false).0;
         assert_eq!(r.nuevas, [d.join("solo (2).zip")]);
@@ -1101,7 +1116,7 @@ mod pruebas {
         let d = con("comprimidos-malos", &[]);
         escribir(&d, &[("basura.zip", "hola\n"), ("vacio.zip", ""), ("dentro.tar", ""), ("nota.txt", "abc")]);
         let extraer = |n: &str| {
-            let a = Pedido::Extraer { de: vec![d.join(n)], a: d.clone() };
+            let a = Pedido::Extraer { de: vec![d.join(n)], a: d.clone(), clave: None };
             hacer(&d, a, Respuesta::Saltar, false).0
         };
         let bsdtar = |v: &[&str]| assert!(Command::new("bsdtar").current_dir(&d).args(v).status().unwrap().success());
@@ -1139,6 +1154,40 @@ mod pruebas {
         assert_eq!(modo(), antes);
         deshacer(&d, otra_vez);
         assert_eq!(modo(), 0o555);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn con_contrasena_se_pide_y_solo_vale_la_buena() {
+        let d = con("comprimidos-con-clave", &[]);
+        escribir(&d, &[("x/uno", "1"), ("x/dos", "2")]);
+        if Command::new("7z").arg("i").output().is_err() {
+            return;
+        }
+        for (n, mas) in
+            [("aes.zip", "-mem=AES256"), ("viejo.zip", "-mm=Deflate"), ("a.7z", "-ms=on"), ("oculto.7z", "-mhe=on")]
+        {
+            let hecho = Command::new("7z").current_dir(&d).args(["a", "-psecreto 1", mas, n, "x"]).output().unwrap();
+            assert!(hecho.status.success(), "{n}");
+        }
+        std::fs::remove_dir_all(d.join("x")).unwrap();
+        for n in ["aes.zip", "viejo.zip", "a.7z", "oculto.7z"] {
+            let extraer = |clave: Option<&str>| {
+                let p = Pedido::Extraer { de: vec![d.join(n)], a: d.clone(), clave: clave.map(str::to_owned) };
+                hacer(&d, p, Respuesta::Saltar, false).0
+            };
+            let desde = Instant::now();
+            for (clave, mala) in [(None, false), (Some("otra"), true)] {
+                let r = extraer(clave);
+                assert_eq!((r.fallos, r.con_clave, r.clave_mala), (vec![], vec![d.join(n)], mala), "{n}");
+                assert_eq!(std::fs::read_dir(&d).unwrap().count(), 4, "{n}");
+            }
+            assert!(desde.elapsed() < Duration::from_secs(5), "{n}");
+            let r = extraer(Some("secreto 1"));
+            assert_eq!((r.fallos, r.con_clave, &r.nuevas), (vec![], vec![], &vec![d.join("x")]), "{n}");
+            assert_eq!(std::fs::read_to_string(d.join("x/dos")).unwrap(), "2");
+            std::fs::remove_dir_all(d.join("x")).unwrap();
+        }
         std::fs::remove_dir_all(d).unwrap();
     }
 }
