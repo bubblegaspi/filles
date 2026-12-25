@@ -1,7 +1,7 @@
 //! Lo que rodea a los archivos: la barra de la izquierda, la cabecera, los menús y los avisos.
 
 use crate::ajustes::{FILAS, TAMANOS};
-use crate::animar::{aparecer, mezcla, suave};
+use crate::animar::{aparecer, llegado, mezcla, suave};
 use crate::app::{Accion, App, columnas};
 use crate::comprimidos::se_extrae;
 use crate::iconos::{Icono, dibujar};
@@ -225,7 +225,7 @@ impl App {
                             d.textura.id(),
                             donde,
                             Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
-                            Color32::WHITE.gamma_multiply(ver),
+                            Color32::WHITE.gamma_multiply(ver * llegado(ui.ctx(), d.desde)),
                         );
                     }
                     // El tema no lo tiene.

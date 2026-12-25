@@ -30,7 +30,12 @@ pub fn aparecer(ctx: &Context, id: Id) -> f32 {
         v.0 = cuadro;
         v.1
     });
-    let va = ((ahora - desde) as f32 / LLEGAR).clamp(0.0, 1.0);
+    llegado(ctx, desde)
+}
+
+/// De 0 a 1 desde un momento.
+pub fn llegado(ctx: &Context, desde: f64) -> f32 {
+    let va = ((ctx.input(|i| i.time) - desde) as f32 / LLEGAR).clamp(0.0, 1.0);
     if va < 1.0 {
         ctx.request_repaint();
     }

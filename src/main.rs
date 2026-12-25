@@ -14,6 +14,7 @@ mod imagen;
 mod leer;
 mod lugares;
 mod mandos;
+mod marcas;
 mod miniaturas;
 mod mirar;
 mod ordenes;

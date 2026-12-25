@@ -2,7 +2,7 @@
 //! aparecen cuando están. Lo que deja de verse antes de que le toque, no se hace.
 
 use crate::leer::Entrada;
-use crate::miniaturas;
+use crate::miniaturas::{self, Mini};
 use crate::temas::Tema;
 use crate::tipos::tipos;
 use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
@@ -40,6 +40,10 @@ pub struct Dibujo {
     pub imagen: Arc<ColorImage>,
     /// El que se pidió: una imagen pequeña no lo llena.
     pub lado: usize,
+    /// Si es un vídeo, en segundos.
+    pub dura: Option<u32>,
+    /// Cuándo estuvo la primera vez, para que no salga de golpe. Al cambiar de tamaño ya se veía.
+    pub desde: f64,
     visto: u64,
 }
 
@@ -47,7 +51,7 @@ pub struct Dibujo {
 struct Comun {
     quiero: Vec<(Que, usize)>,
     ocupados: HashSet<Que>,
-    hechos: Vec<(Que, usize, Option<ColorImage>)>,
+    hechos: Vec<(Que, usize, Option<Mini>)>,
 }
 
 type Compartido = Arc<(Mutex<Comun>, Condvar)>;
@@ -94,12 +98,14 @@ impl Dibujos {
     /// Al empezar cada cuadro: recoge lo que esté hecho.
     pub fn empezar(&mut self, ctx: &Context) {
         self.cuadro += 1;
+        let ahora = ctx.input(|i| i.time);
         let hechos = std::mem::take(&mut abrir(&self.comun.0).hechos);
         for (que, lado, imagen) in hechos {
-            let dibujo = imagen.map(|i| {
+            let antes = self.listos.get(&que).and_then(|x| x.1.as_ref()).map(|d| d.desde);
+            let dibujo = imagen.map(|(i, dura)| {
                 let imagen = Arc::new(i);
                 let textura = ctx.load_texture("dibujo", imagen.clone(), TextureOptions::LINEAR);
-                Dibujo { textura, imagen, lado, visto: self.cuadro }
+                Dibujo { textura, imagen, lado, dura, desde: antes.unwrap_or(ahora), visto: self.cuadro }
             });
             self.listos.insert(que, (lado, dibujo));
         }
@@ -157,6 +163,11 @@ impl Dibujos {
                 return (Some(d), true);
             }
         }
+        (self.icono(e, lado), false)
+    }
+
+    /// El de su tipo, tenga miniatura o no.
+    pub fn icono(&mut self, e: &Entrada, lado: usize) -> Option<Dibujo> {
         let que = if e.carpeta { carpeta(&e.ruta) } else { None };
         let que = que.unwrap_or_else(|| {
             let hacer = || {
@@ -168,7 +179,7 @@ impl Dibujos {
             };
             self.iconos.entry(e.tipo.clone()).or_insert_with(hacer).clone()
         });
-        (self.pedir(que, lado).0, false)
+        self.pedir(que, lado).0
     }
 }
 
@@ -193,8 +204,8 @@ fn trabajar((comun, hay): &(Mutex<Comun>, Condvar), ctx: &Context) {
         c.ocupados.insert(que.clone());
         drop(c);
         let imagen = match &que {
-            Que::Icono(nombres, _) => tema().buscar(nombres).and_then(|r| icono(r, lado)),
-            Que::Programa(n) => de_programa(n).and_then(|r| icono(r, lado)),
+            Que::Icono(nombres, _) => tema().buscar(nombres).and_then(|r| icono(r, lado)).map(|i| (i, None)),
+            Que::Programa(n) => de_programa(n).and_then(|r| icono(r, lado)).map(|i| (i, None)),
             Que::Miniatura(ruta, fecha, tipo) | Que::Grande(ruta, fecha, tipo) => {
                 miniaturas::hacer(ruta, tipo, *fecha, lado)
             }

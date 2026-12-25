@@ -334,7 +334,7 @@ impl Vistazo {
     }
 }
 
-fn reloj(segundos: f64) -> String {
+pub fn reloj(segundos: f64) -> String {
     let s = segundos.max(0.0) as u64;
     if s >= 3600 {
         format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)

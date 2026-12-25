@@ -1,17 +1,18 @@
 //! La ventana: las órdenes, el teclado, y los archivos en cuadrícula o en lista. Lo de alrededor está en `mandos.rs`.
 
 use crate::ajustes::{Ajustes, FILAS, TAMANOS};
-use crate::animar::{Ecos, aparecer, mezcla, suave};
+use crate::animar::{Ecos, aparecer, llegado, mezcla, suave};
 use crate::arrastre::Arrastre;
 use crate::comprimidos::se_extrae;
 use crate::cristal::Cristal;
 use crate::cuadros::{Cuadro, Que};
-use crate::dibujos::Dibujos;
+use crate::dibujos::{Dibujo, Dibujos};
 use crate::discos::{self, Disco};
 use crate::idioma::{espanol, t};
 use crate::leer::{Entrada, Orden, Por};
 use crate::lugares::{self, Lugar};
 use crate::mandos::Menu;
+use crate::marcas;
 use crate::mirar::Mirador;
 use crate::ordenes::{Obras, entre_comillas};
 use crate::pestana::Pestana;
@@ -21,8 +22,8 @@ use crate::texto::{fecha, peso};
 use crate::tipos::descripcion;
 use crate::vistazo::Vistazo;
 use eframe::egui::{
-    self, Align, Color32, Context, CornerRadius, Event, FontId, Id, Key, Modifiers, OutputCommand, PointerButton, Pos2,
-    Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, ViewportCommand, epaint::RectShape, pos2, text::LayoutJob,
+    self, Align, Color32, Context, Event, FontId, Id, Key, Modifiers, OutputCommand, PointerButton, Pos2, Rect, Sense,
+    Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, ViewportCommand, epaint::RectShape, pos2, text::LayoutJob,
     text::TextWrapping, vec2,
 };
 use std::collections::HashSet;
@@ -909,55 +910,82 @@ impl App {
         (tam * ctx.pixels_per_point()).round() as usize
     }
 
-    fn fondo(&self, ui: &Ui, r: Rect, i: usize, e: &Entrada) {
-        let (tema, p) = (self.vigia.tema, &self.pestanas[self.cual]);
-        let elegida = p.elegidas.contains(&e.ruta);
+    /// Cuánto está elegido y cuánto tiene el ratón encima, de 0 a 1.
+    fn estado(&self, ui: &Ui, r: Rect, e: &Entrada) -> (f32, f32) {
+        let elegida = self.pestanas[self.cual].elegidas.contains(&e.ruta);
         let encima = self.recuadro.is_none() && ui.rect_contains_pointer(r) && self.menu.is_none();
         let id = Id::unique(("ficha", &e.ruta));
-        let (elegida, encima) = (suave(ui.ctx(), id.with("elegida"), elegida), suave(ui.ctx(), id, encima));
-        if elegida > 0.0 || encima > 0.0 {
-            // Al pasar por encima se aclara; si además está elegida, se aviva su color.
-            let color = mezcla(
-                tema.texto.gamma_multiply(0.06 * encima),
-                tema.acento.gamma_multiply(0.2 + 0.06 * encima),
-                elegida,
-            );
-            ui.painter().rect_filled(r, 10.0, color);
-        }
-        if p.foco == Some(i) && p.elegidas.len() != 1 {
-            ui.painter().rect_stroke(r, 10.0, Stroke::new(1.0, tema.acento.gamma_multiply(0.6)), StrokeKind::Inside);
-        }
+        (suave(ui.ctx(), id.with("elegida"), elegida), suave(ui.ctx(), id, encima))
     }
 
-    fn dibujo(&mut self, ui: &Ui, r: Rect, e: &Entrada) {
+    /// Al pasar por encima se aclara; si además está elegida, se aviva su color.
+    fn fondo(&self, elegida: f32, encima: f32) -> Color32 {
+        let tema = self.vigia.tema;
+        mezcla(tema.texto.gamma_multiply(0.07 * encima), tema.acento.gamma_multiply(0.22 + 0.06 * encima), elegida)
+    }
+
+    /// Las flechas están aquí, aunque no sea lo único elegido.
+    fn con_flechas(&self, i: usize) -> bool {
+        let p = &self.pestanas[self.cual];
+        p.foco == Some(i) && p.elegidas.len() != 1
+    }
+
+    /// Devuelve lo que ocupa de verdad, que casi nunca es todo el cuadro.
+    fn dibujo(&mut self, ui: &Ui, r: Rect, e: &Entrada) -> Rect {
         let lado = self.lado(ui.ctx());
         let (d, mini) = self.dibujos.de(e, lado);
-        let Some(d) = d else { return };
+        let Some(d) = d else { return r };
         let ppp = ui.ctx().pixels_per_point();
-        // Mientras llega la del tamaño nuevo, la de antes se estira.
-        let m: Vec2 = d.textura.resolution_vec2() * (lado as f32 / d.lado as f32) / ppp;
-        // En píxeles enteros, para que no salga borroso.
-        let min = ((r.center() - m / 2.0).to_vec2() * ppp).round() / ppp;
-        let donde = Rect::from_min_size(min.to_pos2(), m);
-        let color =
-            Color32::WHITE.gamma_multiply(if e.oculta() || self.obras.cortadas.contains(&e.ruta) { 0.5 } else { 1.0 });
-        let redondeo = if mini { CornerRadius::same(if r.width() > 60.0 { 6 } else { 3 }) } else { CornerRadius::ZERO };
+        let sitio = |d: &Dibujo| {
+            // Mientras llega la del tamaño nuevo, la de antes se estira.
+            let m: Vec2 = d.textura.resolution_vec2() * (lado as f32 / d.lado as f32) / ppp;
+            // En píxeles enteros, para que no salga borroso.
+            let min = ((r.center() - m / 2.0).to_vec2() * ppp).round() / ppp;
+            Rect::from_min_size(min.to_pos2(), m)
+        };
+        let donde = sitio(&d);
+        let p = ui.painter();
+        let ver = llegado(ui.ctx(), d.desde);
+        let fuerza = if e.oculta() || self.obras.cortadas.contains(&e.ruta) { 0.5 } else { 1.0 };
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        ui.painter().add(RectShape::filled(donde, redondeo, color).with_texture(d.textura.id(), uv));
-        if e.enlace {
-            let c = donde.right_bottom() - vec2(9.0, 9.0);
-            ui.painter().circle_filled(c, 8.0, self.vigia.tema.barra);
-            let letra = FontId::proportional(11.0);
-            ui.painter().text(c, egui::Align2::CENTER_CENTER, "↗", letra, self.vigia.tema.texto);
+        if mini {
+            // El icono se va mientras llega la miniatura.
+            if ver < 1.0
+                && let Some(i) = self.dibujos.icono(e, lado)
+            {
+                p.image(i.textura.id(), sitio(&i), uv, Color32::WHITE.gamma_multiply(fuerza * (1.0 - ver)));
+            }
+            marcas::miniatura(p, donde, e, &d, &self.vigia.tema, fuerza * ver);
+        } else {
+            p.image(d.textura.id(), donde, uv, Color32::WHITE.gamma_multiply(fuerza * ver));
         }
+        if e.enlace {
+            let c = donde.left_bottom() + vec2(9.0, -9.0);
+            p.circle_filled(c, 8.0, self.vigia.tema.barra);
+            p.text(c, egui::Align2::CENTER_CENTER, "↗", FontId::proportional(11.0), self.vigia.tema.texto);
+        }
+        donde
     }
 
     fn ficha(&mut self, ui: &Ui, r: Rect, i: usize, e: &Entrada) {
         let tema = self.vigia.tema;
-        self.fondo(ui, r, i, e);
         let tam = TAMANOS[self.ajustes.tam];
-        self.dibujo(ui, Rect::from_center_size(pos2(r.center().x, r.top() + 8.0 + tam / 2.0), Vec2::splat(tam)), e);
-        let color = if e.oculta() { tema.tenue } else { tema.texto };
+        let (elegida, encima) = self.estado(ui, r, e);
+        // Lo elegido se marca ciñéndose a la imagen y al nombre, no con toda la celda.
+        let (marco, pildora) = (ui.painter().add(Shape::Noop), ui.painter().add(Shape::Noop));
+        let sitio = Rect::from_center_size(pos2(r.center().x, r.top() + 8.0 + tam / 2.0), Vec2::splat(tam));
+        let donde = self.dibujo(ui, sitio, e);
+        let caja = Rect::from_center_size(donde.center(), donde.size().max(Vec2::splat(28.0)) + Vec2::splat(12.0));
+        if elegida > 0.0 || encima > 0.0 {
+            let raya = Stroke::new(1.5, tema.acento.gamma_multiply(0.6 * elegida));
+            let fondo = self.fondo(elegida, encima);
+            ui.painter().set(marco, RectShape::new(caja, 10.0, fondo, raya, StrokeKind::Inside));
+        }
+        if self.con_flechas(i) {
+            let raya = Stroke::new(1.0, tema.acento.gamma_multiply(0.6));
+            ui.painter().rect_stroke(caja, 10.0, raya, StrokeKind::Inside);
+        }
+        let color = mezcla(if e.oculta() { tema.tenue } else { tema.texto }, tema.en_acento, elegida);
         let texto = |s: &str, letra: f32, color: Color32, filas: usize| {
             let mut j = LayoutJob::simple(s.to_owned(), FontId::proportional(letra), color, r.width() - 10.0);
             j.halign = Align::Center;
@@ -970,20 +998,35 @@ impl App {
             ui.painter().layout_job(j)
         };
         let nombre = texto(&e.nombre, 13.0, color, if e.dentro.is_empty() { 2 } else { 1 });
-        let y = r.top() + 8.0 + tam + 7.0;
+        let y = r.top() + 8.0 + tam + 11.0;
         if nombre.elided && ui.rect_contains_pointer(r) && self.menu.is_none() && self.recuadro.is_none() {
             self.ayuda(ui, r, i, &e.nombre);
         }
         let baja = nombre.size().y;
+        if elegida > 0.0 {
+            let r = Rect::from_center_size(pos2(r.center().x, y + baja / 2.0), nombre.rect.size() + vec2(14.0, 5.0));
+            ui.painter().set(pildora, RectShape::filled(r, 7.0, tema.acento.gamma_multiply(elegida)));
+        }
         ui.painter().galley(pos2(r.center().x, y), nombre, color);
         if !e.dentro.is_empty() {
-            ui.painter().galley(pos2(r.center().x, y + baja + 2.0), texto(&e.dentro, 11.5, tema.tenue, 1), tema.tenue);
+            ui.painter().galley(pos2(r.center().x, y + baja + 4.0), texto(&e.dentro, 11.5, tema.tenue, 1), tema.tenue);
         }
     }
 
     fn fila(&mut self, ui: &Ui, r: Rect, i: usize, e: &Entrada) {
         let tema = self.vigia.tema;
-        self.fondo(ui, r, i, e);
+        let (elegida, encima) = self.estado(ui, r, e);
+        if elegida > 0.0 || encima > 0.0 {
+            ui.painter().rect_filled(r, 8.0, self.fondo(elegida, encima));
+        }
+        if elegida > 0.0 {
+            let alto = (r.height() - 14.0) * elegida;
+            let raya = Rect::from_center_size(pos2(r.left() + 3.5, r.center().y), vec2(3.0, alto));
+            ui.painter().rect_filled(raya, 1.5, tema.acento);
+        }
+        if self.con_flechas(i) {
+            ui.painter().rect_stroke(r, 8.0, Stroke::new(1.0, tema.acento.gamma_multiply(0.6)), StrokeKind::Inside);
+        }
         let lado = r.height() - 6.0;
         self.dibujo(ui, Rect::from_center_size(pos2(r.left() + 10.0 + lado / 2.0, r.center().y), Vec2::splat(lado)), e);
         let col = columnas(r);
