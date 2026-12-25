@@ -9,6 +9,7 @@ mod cuadros;
 mod dibujos;
 mod discos;
 mod fichas;
+mod fondo;
 mod iconos;
 mod idioma;
 mod imagen;
@@ -33,8 +34,10 @@ mod vista;
 mod vistazo;
 
 use eframe::egui::ViewportBuilder;
+use fondo::Pedido;
 use idioma::t;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Una ruta o una dirección «file://», que es lo que mandan algunos programas.
 fn ruta(a: &std::ffi::OsStr) -> PathBuf {
@@ -61,6 +64,10 @@ fn main() -> eframe::Result {
                 }
                 return Ok(());
             }
+            // Lo pone el propio Filles si se elige en su menú.
+            Some("--espera") => {
+                return fondo::esperar().map_or(Ok(()), abrir);
+            }
             Some(x) if x.starts_with("--") => {
                 println!(
                     "{}",
@@ -74,6 +81,11 @@ fn main() -> eframe::Result {
             _ => rutas.push(ruta(&a)),
         }
     }
+    let pedido = Pedido { mostrar, rutas };
+    if fondo::pedir(&pedido) { Ok(()) } else { abrir(pedido) }
+}
+
+fn abrir(Pedido { mostrar, mut rutas }: Pedido) -> eframe::Result {
     if rutas.is_empty() {
         rutas.push(lugares::casa());
     }
@@ -85,6 +97,11 @@ fn main() -> eframe::Result {
     // Crear la ventana es casi todo lo que se tarda en abrir: lo demás se va haciendo a la vez.
     pestana::adelantar(abrir[0].0.clone());
     std::thread::spawn(dibujos::tema);
+    std::thread::spawn(|| {
+        // Cuando ya se vea esta.
+        std::thread::sleep(Duration::from_millis(500));
+        fondo::dejar();
+    });
     let opciones = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title("Filles")

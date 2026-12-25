@@ -16,6 +16,8 @@ pub struct Ajustes {
     pub fila: usize,
     pub ocultas: bool,
     pub barra: bool,
+    /// Dejar uno esperando, para abrir al instante. Es de todas las ventanas: manda lo que diga el archivo.
+    pub fondo: bool,
     /// El de la vista rápida, de 0 a 100.
     pub volumen: f32,
     /// Solo las carpetas que no van por nombre.
@@ -24,7 +26,16 @@ pub struct Ajustes {
 
 impl Default for Ajustes {
     fn default() -> Self {
-        Self { lista: false, tam: 4, fila: 1, ocultas: false, barra: true, volumen: 80.0, ordenes: BTreeMap::new() }
+        Self {
+            lista: false,
+            tam: 4,
+            fila: 1,
+            ocultas: false,
+            barra: true,
+            fondo: false,
+            volumen: 80.0,
+            ordenes: BTreeMap::new(),
+        }
     }
 }
 
@@ -47,6 +58,7 @@ impl Ajustes {
         let si = |k: &str, antes: bool| v[k].as_bool().unwrap_or(antes);
         let n = |k: &str, antes: usize, max: usize| v[k].as_u64().map_or(antes, |n| (n as usize).min(max - 1));
         (s.lista, s.ocultas, s.barra) = (si("lista", s.lista), si("ocultas", s.ocultas), si("barra", s.barra));
+        s.fondo = si("fondo", s.fondo);
         (s.tam, s.fila) = (n("tam", s.tam, TAMANOS.len()), n("fila", s.fila, FILAS.len()));
         s.volumen = v["volumen"].as_f64().map_or(s.volumen, |n| (n as f32).clamp(0.0, 100.0));
         for (k, o) in v["ordenes"].as_object().into_iter().flatten() {
@@ -65,13 +77,19 @@ impl Ajustes {
             .filter_map(|(r, o)| Some((r.to_str()?.to_owned(), json!([nombre(o.0), o.1]))))
             .collect();
         json!({ "lista": self.lista, "tam": self.tam, "fila": self.fila, "ocultas": self.ocultas,
-                "barra": self.barra, "volumen": self.volumen, "ordenes": ordenes })
+                "barra": self.barra, "fondo": self.fondo, "volumen": self.volumen, "ordenes": ordenes })
         .to_string()
     }
 
     pub fn guardar(&self) {
         let Some(r) = archivo() else { return };
         _ = std::fs::create_dir_all(r.parent().unwrap_or(&r)).and_then(|()| std::fs::write(&r, self.a_texto()));
+    }
+
+    /// Se guarda ya, sin tocar lo demás.
+    pub fn poner_fondo(&mut self, si: bool) {
+        self.fondo = si;
+        Self { fondo: si, ..Self::leer() }.guardar();
     }
 
     pub fn orden(&self, carpeta: &Path) -> Orden {
@@ -100,7 +118,7 @@ mod pruebas {
 
     #[test]
     fn se_guardan_y_se_leen_igual() {
-        let mut a = Ajustes { lista: true, tam: 7, ocultas: true, ..Ajustes::default() };
+        let mut a = Ajustes { lista: true, tam: 7, ocultas: true, fondo: true, ..Ajustes::default() };
         a.poner_orden(Path::new("/x"), Orden { por: Por::Fecha, al_reves: true });
         a.poner_orden(Path::new("/y"), Orden { por: Por::Tam, al_reves: true });
         a.poner_orden(Path::new("/y"), Orden::default());

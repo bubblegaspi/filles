@@ -95,8 +95,13 @@ filles ~/Imágenes/foto.jpg        # su carpeta, con esa elegida
 | | clic derecho en una carpeta o en la barra | fijarla en la barra, quitarla |
 | Ctrl+Mayús+C | clic derecho | copiar la ruta |
 | Ctrl+H, F9, F5 | ☰ | ocultos, barra lateral, actualizar |
+| | ☰ | dejar Filles en segundo plano |
 
 El orden se recuerda para cada carpeta; la vista y los tamaños, para todas.
+
+Casi todo lo que tarda en abrir es encender la tarjeta gráfica. Con «Dejar en segundo plano», un Filles ya encendido espera a
+que haga falta: la ventana sale en unos 20 ms en vez de 110, a cambio de unos 20 MB de memoria. Solo en Wayland. Empieza al
+abrir la primera ventana; para tenerlo desde el principio, que el escritorio ejecute `filles --espera` al arrancar.
 
 ## Por dentro
 
@@ -114,6 +119,7 @@ El orden se recuerda para cada carpeta; la vista y los tamaños, para todas.
   y sonido con libmpv.
 - `servicio.rs`: contesta por D-Bus al «mostrar en la carpeta» de los navegadores. Lo arranca el sistema y se va solo.
 - `animar.rs`: los cambios de color, lo que se desliza y lo que aparece y se va.
+- `fondo.rs`: el que espera en segundo plano para abrir al instante.
 - `arrastre.rs`: arrastrar y el portapapeles en Wayland, que la librería de ventanas no sabe.
 - `lugares.rs`: la barra lateral. Las carpetas fijadas son las de `~/.config/gtk-3.0/bookmarks`, las de Nautilus.
 - `app.rs`: la ventana, el teclado y los archivos. `mandos.rs`: lo de alrededor. `cristal.rs`: el desenfoque.

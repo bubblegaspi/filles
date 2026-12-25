@@ -646,7 +646,7 @@ impl App {
         if cual == Cual::Opciones {
             let o = self.orden();
             let por = |texto, por| Boton(texto, "", o.por == por, Accion::Ordenar(por));
-            return vec![
+            let mut v = vec![
                 Titulo(t("Tamaño", "Size")),
                 Tamano,
                 Raya,
@@ -659,10 +659,17 @@ impl App {
                 Raya,
                 Boton(t("Archivos ocultos", "Hidden files"), "Ctrl+H", self.ajustes.ocultas, Accion::Ocultas),
                 Boton(t("Barra lateral", "Sidebar"), "F9", self.ajustes.barra, Accion::Barra),
+            ];
+            if crate::fondo::se_puede() {
+                let texto = t("Dejar en segundo plano", "Keep in the background");
+                v.push(Boton(texto, "", self.ajustes.fondo, Accion::Fondo));
+            }
+            v.extend([
                 Raya,
                 Boton(t("Carpeta nueva", "New folder"), t("Ctrl+Mayús+N", "Ctrl+Shift+N"), false, Accion::Nueva),
                 Boton(t("Deshacer", "Undo"), "Ctrl+Z", false, Accion::Deshacer),
-            ];
+            ]);
+            return v;
         }
         if let Some(l) = self.menu.as_ref().and_then(|m| m.lugar.clone()) {
             let boton = |texto, a| Boton(texto, "", false, a);

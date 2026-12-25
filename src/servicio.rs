@@ -86,6 +86,7 @@ pub fn atender() -> Result<(), Box<dyn std::error::Error>> {
         };
         if !pedido.rutas.is_empty() {
             let mut c = Command::new(&yo);
+            c.env(crate::fondo::DEL_SERVICIO, "1");
             c.args(pedido.mostrar.then_some("--mostrar")).args(&pedido.rutas);
             ventanas.extend(c.spawn());
         }

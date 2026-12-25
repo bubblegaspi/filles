@@ -8,6 +8,7 @@ use crate::cristal::Cristal;
 use crate::cuadros::{Cuadro, Que};
 use crate::dibujos::{Dibujo, Dibujos};
 use crate::discos::{self, Disco};
+use crate::fondo;
 use crate::iconos::{Icono, dibujar_a};
 use crate::idioma::{espanol, t};
 use crate::leer::{Entrada, Orden, Por};
@@ -59,6 +60,8 @@ pub enum Accion {
     Acercar(isize),
     Ocultas,
     Barra,
+    /// Dejar uno en segundo plano, o quitarlo.
+    Fondo,
     Ordenar(Por),
     AlReves,
     Todas,
@@ -427,6 +430,22 @@ impl App {
                 self.rearreglar();
             }
             Accion::Barra => self.ajustes.barra = !self.ajustes.barra,
+            Accion::Fondo => {
+                self.ajustes.poner_fondo(!self.ajustes.fondo);
+                if self.ajustes.fondo {
+                    fondo::dejar();
+                    self.avisar(t(
+                        "Filles se queda en segundo plano para abrirse al instante",
+                        "Filles stays in the background to open instantly",
+                    ));
+                } else {
+                    fondo::quitar();
+                    self.avisar(t(
+                        "Filles ya no se queda en segundo plano",
+                        "Filles no longer stays in the background",
+                    ));
+                }
+            }
             Accion::Ordenar(por) => {
                 let antes = self.orden();
                 // Lo primero que se quiere ver es lo más nuevo o lo más grande.
@@ -1306,6 +1325,8 @@ impl eframe::App for App {
         if foco && !self.con_foco {
             self.vigia.mirar();
             self.lugares = lugares::lugares();
+            // Pudo cambiarse en otra ventana.
+            self.ajustes.fondo = Ajustes::leer().fondo;
         }
         self.con_foco = foco;
         self.estilo(&ctx);
@@ -1366,9 +1387,13 @@ impl eframe::App for App {
         self.parar();
         self.vistazo.iter_mut().for_each(Vistazo::soltar);
         self.arrastre = None;
-        if self.ajustes != Ajustes::leer() {
+        let guardados = Ajustes::leer();
+        self.ajustes.fondo = guardados.fondo;
+        if self.ajustes != guardados {
             self.ajustes.guardar();
         }
+        // Por si se cerró antes de que hubiera otro.
+        fondo::dejar();
     }
 }
 
