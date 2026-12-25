@@ -1,0 +1,200 @@
+//! Los iconos y las miniaturas listos para dibujar. La ventana dice en cada cuadro cuáles se ven; unos hilos los hacen y
+//! aparecen cuando están. Lo que deja de verse antes de que le toque, no se hace.
+
+use crate::leer::Entrada;
+use crate::miniaturas;
+use crate::temas::Tema;
+use crate::tipos::tipos;
+use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
+use resvg::{tiny_skia, usvg};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::SystemTime;
+
+const HILOS: usize = 4;
+/// Lo que se guarda por si se vuelve atrás, en píxeles (4 bytes cada uno).
+const GUARDADOS: usize = 24_000_000;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum Que {
+    /// Los nombres que puede tener, por orden.
+    Icono(Arc<[String]>),
+    Miniatura(PathBuf, Option<SystemTime>, Arc<str>),
+}
+
+#[derive(Clone)]
+pub struct Dibujo {
+    pub textura: TextureHandle,
+    /// El mismo, para llevarlo junto al ratón al arrastrar.
+    pub imagen: Arc<ColorImage>,
+    /// El que se pidió: una imagen pequeña no lo llena.
+    pub lado: usize,
+    visto: u64,
+}
+
+#[derive(Default)]
+struct Comun {
+    quiero: Vec<(Que, usize)>,
+    ocupados: HashSet<Que>,
+    hechos: Vec<(Que, usize, Option<ColorImage>)>,
+}
+
+type Compartido = Arc<(Mutex<Comun>, Condvar)>;
+
+pub struct Dibujos {
+    comun: Compartido,
+    /// `None`: no se pudo.
+    listos: HashMap<Que, (usize, Option<Dibujo>)>,
+    quiero: Vec<(Que, usize)>,
+    iconos: HashMap<Arc<str>, Que>,
+    cuadro: u64,
+}
+
+fn abrir(m: &Mutex<Comun>) -> MutexGuard<'_, Comun> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Leer el tema tarda unos milisegundos: lo hace el primer hilo que lo necesita.
+fn tema() -> &'static Tema {
+    static T: OnceLock<Tema> = OnceLock::new();
+    T.get_or_init(Tema::del_escritorio)
+}
+
+impl Dibujos {
+    pub fn nuevos(ctx: &Context) -> Self {
+        let comun: Compartido = Arc::default();
+        for _ in 0..HILOS {
+            let (comun, ctx) = (comun.clone(), ctx.clone());
+            std::thread::spawn(move || trabajar(&comun, &ctx));
+        }
+        std::thread::spawn(tema);
+        Self { comun, listos: HashMap::new(), quiero: vec![], iconos: HashMap::new(), cuadro: 0 }
+    }
+
+    /// Al empezar cada cuadro: recoge lo que esté hecho.
+    pub fn empezar(&mut self, ctx: &Context) {
+        self.cuadro += 1;
+        let hechos = std::mem::take(&mut abrir(&self.comun.0).hechos);
+        for (que, lado, imagen) in hechos {
+            let dibujo = imagen.map(|i| {
+                let imagen = Arc::new(i);
+                let textura = ctx.load_texture("dibujo", imagen.clone(), TextureOptions::LINEAR);
+                Dibujo { textura, imagen, lado, visto: self.cuadro }
+            });
+            self.listos.insert(que, (lado, dibujo));
+        }
+    }
+
+    /// Al acabar: pide lo que faltó, y olvida lo más antiguo si ya es mucho.
+    pub fn acabar(&mut self) {
+        let mut c = abrir(&self.comun.0);
+        let quiero = std::mem::take(&mut self.quiero);
+        if c.quiero != quiero {
+            c.quiero = quiero;
+            self.comun.1.notify_all();
+        }
+        drop(c);
+        let pesa = |d: &Dibujo| d.imagen.resolution().iter().product::<usize>();
+        let mut total: usize = self.listos.values().filter_map(|(_, d)| d.as_ref()).map(pesa).sum();
+        if total > GUARDADOS {
+            let mut v: Vec<_> = self
+                .listos
+                .iter()
+                .filter_map(|(q, (_, d))| d.as_ref().map(|d| (d.visto, pesa(d), q.clone())))
+                .collect();
+            v.sort_by_key(|x| x.0);
+            for (visto, pesa, que) in v {
+                if total < GUARDADOS * 3 / 4 || visto == self.cuadro {
+                    break;
+                }
+                self.listos.remove(&que);
+                total -= pesa;
+            }
+        }
+    }
+
+    /// Mientras se prepara al tamaño nuevo, vale el de antes. El segundo dice si ya se sabe que no hay.
+    fn pedir(&mut self, que: Que, lado: usize) -> (Option<Dibujo>, bool) {
+        let hecho = self.listos.get_mut(&que);
+        if hecho.as_ref().is_none_or(|(l, d)| *l != lado && d.is_some()) {
+            self.quiero.push((que, lado));
+        }
+        match hecho {
+            Some((_, Some(d))) => {
+                d.visto = self.cuadro;
+                (Some(d.clone()), false)
+            }
+            Some((_, None)) => (None, true),
+            None => (None, false),
+        }
+    }
+
+    /// Lo que representa a un archivo: su miniatura o, si no tiene o aún no está, su icono. `true` si es miniatura.
+    pub fn de(&mut self, e: &Entrada, lado: usize) -> (Option<Dibujo>, bool) {
+        if miniaturas::tiene(&e.tipo) {
+            let que = Que::Miniatura(e.ruta.clone(), e.fecha, e.tipo.clone());
+            if let (Some(d), _) = self.pedir(que, lado) {
+                return (Some(d), true);
+            }
+        }
+        let que = if e.carpeta { carpeta(&e.ruta) } else { None };
+        let que = que.unwrap_or_else(|| {
+            let hacer = || {
+                Que::Icono(match e.carpeta {
+                    true => ["folder".to_owned(), "inode-directory".to_owned()].into(),
+                    false => tipos().iconos(&e.tipo).into(),
+                })
+            };
+            self.iconos.entry(e.tipo.clone()).or_insert_with(hacer).clone()
+        });
+        (self.pedir(que, lado).0, false)
+    }
+}
+
+/// Las carpetas que tienen un icono suyo: Descargas, Música…
+fn carpeta(ruta: &Path) -> Option<Que> {
+    static C: OnceLock<HashMap<PathBuf, Que>> = OnceLock::new();
+    let c = C.get_or_init(|| {
+        let icono = |n: &str| Que::Icono([n.to_owned(), "folder".to_owned()].into());
+        crate::lugares::del_usuario().into_iter().map(|(r, n)| (r, icono(n))).collect()
+    });
+    c.get(ruta).cloned()
+}
+
+fn trabajar((comun, hay): &(Mutex<Comun>, Condvar), ctx: &Context) {
+    let mut c = abrir(comun);
+    loop {
+        let Some((que, lado)) = c.quiero.iter().find(|(q, _)| !c.ocupados.contains(q)).cloned() else {
+            c = hay.wait(c).unwrap_or_else(|e| e.into_inner());
+            continue;
+        };
+        c.quiero.retain(|(q, _)| *q != que);
+        c.ocupados.insert(que.clone());
+        drop(c);
+        let imagen = match &que {
+            Que::Icono(nombres) => tema().buscar(nombres).and_then(|r| icono(r, lado)),
+            Que::Miniatura(ruta, fecha, tipo) => miniaturas::hacer(ruta, tipo, *fecha, lado),
+        };
+        c = abrir(comun);
+        c.ocupados.remove(&que);
+        c.hechos.push((que, lado, imagen));
+        ctx.request_repaint();
+    }
+}
+
+fn icono(ruta: &Path, lado: usize) -> Option<ColorImage> {
+    if ruta.extension().is_some_and(|e| e == "png") {
+        let i = crate::imagen::leer(ruta).ok()?;
+        let m = miniaturas::caber(i.resolution(), lado);
+        return if m == i.resolution() { Some(i) } else { crate::imagen::reducir(&i, m) };
+    }
+    let opciones = usvg::Options { resources_dir: ruta.parent().map(Path::to_owned), ..Default::default() };
+    let svg = usvg::Tree::from_data(&std::fs::read(ruta).ok()?, &opciones, &usvg::Resolvers::default()).ok()?;
+    let mut m = tiny_skia::Pixmap::new(lado as u32, lado as u32)?;
+    let (w, h) = (svg.size().width(), svg.size().height());
+    let e = lado as f32 / w.max(h);
+    let (dx, dy) = ((lado as f32 - w * e) / 2.0, (lado as f32 - h * e) / 2.0);
+    resvg::render(&svg, tiny_skia::Transform::from_row(e, 0.0, 0.0, e, dx, dy), &mut m.as_mut());
+    Some(ColorImage::from_rgba_premultiplied([lado, lado], m.data()))
+}

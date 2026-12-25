@@ -1,0 +1,117 @@
+//! Los iconos del tema que tenga puesto el escritorio.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// De cada icono, su archivo. Solo carpetas, tipos de archivo y discos.
+#[derive(Default)]
+pub struct Tema(HashMap<String, PathBuf>);
+
+fn casa() -> PathBuf {
+    std::env::home_dir().unwrap_or_else(|| "/".into())
+}
+
+/// El que dice el escritorio.
+fn elegido() -> String {
+    let o = Command::new("gsettings").args(["get", "org.gnome.desktop.interface", "icon-theme"]).output();
+    let n = o.map(|o| String::from_utf8_lossy(&o.stdout).trim().trim_matches('\'').to_owned()).unwrap_or_default();
+    if n.is_empty() { "Adwaita".into() } else { n }
+}
+
+impl Tema {
+    pub fn del_escritorio() -> Self {
+        let mut bases = vec![casa().join(".local/share/icons"), casa().join(".icons")];
+        let datos = std::env::var("XDG_DATA_DIRS").unwrap_or_default();
+        let datos = if datos.is_empty() { "/usr/local/share:/usr/share" } else { &datos };
+        bases.extend(datos.split(':').map(|d| Path::new(d).join("icons")));
+        Self::cargar(&bases, &elegido())
+    }
+
+    fn cargar(bases: &[PathBuf], nombre: &str) -> Self {
+        let mut s = Self::default();
+        let mut cola = vec![nombre.to_owned()];
+        let mut i = 0;
+        while i < cola.len() {
+            for base in bases {
+                let d = base.join(&cola[i]);
+                let Ok(indice) = std::fs::read_to_string(d.join("index.theme")) else { continue };
+                let valor = |k: &str| {
+                    let v = indice.lines().find_map(|l| l.strip_prefix(k)?.trim_start().strip_prefix('='));
+                    v.unwrap_or_default().split(',').map(|x| x.trim().to_owned()).filter(|x| !x.is_empty())
+                };
+                s.agregar(&d, valor("Directories").collect());
+                for h in valor("Inherits") {
+                    if !cola.contains(&h) {
+                        cola.push(h);
+                    }
+                }
+            }
+            i += 1;
+        }
+        for ultimo in ["Adwaita", "hicolor"] {
+            if !cola.iter().any(|c| c == ultimo) {
+                bases.iter().for_each(|b| {
+                    s.agregar(&b.join(ultimo), vec!["scalable/places".into(), "scalable/mimetypes".into()])
+                });
+            }
+        }
+        s
+    }
+
+    /// Lo que ya estuviera, de un tema anterior o a mayor tamaño, se queda.
+    fn agregar(&mut self, tema: &Path, mut carpetas: Vec<String>) {
+        carpetas.retain(|c| {
+            ["mimetypes", "places", "devices"].iter().any(|x| c.contains(x))
+                && !c.contains("symbolic")
+                && !c.contains('@')
+        });
+        let medida = |c: &String| {
+            let numero = |p: &str| p.split('x').next().and_then(|n| n.parse::<u32>().ok());
+            if c.contains("scalable") { u32::MAX } else { c.split('/').find_map(numero).unwrap_or(0) }
+        };
+        carpetas.sort_by_key(|c| std::cmp::Reverse(medida(c)));
+        for c in carpetas {
+            for e in std::fs::read_dir(tema.join(c)).into_iter().flatten().flatten() {
+                let r = e.path();
+                if r.extension().is_some_and(|e| e == "svg" || e == "png") {
+                    let n = r.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                    self.0.entry(n).or_insert(r);
+                }
+            }
+        }
+    }
+
+    pub fn buscar(&self, nombres: &[String]) -> Option<&Path> {
+        nombres.iter().find_map(|n| self.0.get(n)).map(PathBuf::as_path)
+    }
+}
+
+#[cfg(test)]
+mod pruebas {
+    #[test]
+    fn hereda_y_prefiere_lo_mas_grande() {
+        let d = crate::leer::pruebas::con(
+            "temas",
+            &[
+                "uno/places/16/folder.png",
+                "uno/places/scalable/folder.svg",
+                "uno/apps/scalable/x.svg",
+                "dos/mimetypes/48/text-plain.png",
+                "dos/places/48/folder.png",
+            ],
+        );
+        std::fs::write(
+            d.join("uno/index.theme"),
+            "[Icon Theme]\nInherits=dos\nDirectories=places/16,places/scalable,apps/scalable\n",
+        )
+        .unwrap();
+        std::fs::write(d.join("dos/index.theme"), "[Icon Theme]\nDirectories=mimetypes/48,places/48\n").unwrap();
+        let t = super::Tema::cargar(std::slice::from_ref(&d), "uno");
+        let de = |n: &str| t.buscar(&["nada".into(), n.into()]).map(|r| r.strip_prefix(&d).unwrap().to_owned());
+        assert_eq!(de("folder").unwrap(), std::path::Path::new("uno/places/scalable/folder.svg"));
+        assert_eq!(de("text-plain").unwrap(), std::path::Path::new("dos/mimetypes/48/text-plain.png"));
+        assert_eq!(de("x"), None);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}

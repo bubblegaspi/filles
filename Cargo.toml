@@ -1,0 +1,27 @@
+[package]
+name = "filles"
+version = "0.1.0"
+edition = "2024"
+description = "Explorador de archivos sencillo y rápido para Linux"
+license = "MIT"
+
+[dependencies]
+# El que lee los formatos que `image` no conoce: AVIF, JPEG XL, HEIC, SVG, PSD, PDN y Krita.
+nucleo = { git = "https://github.com/bubblegaspi/pintwea", rev = "e748127c4da8421e65d181567e279e7523cbade5" }
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "system_fonts", "wayland", "x11"] }
+winit = "0.30"
+fast_image_resize = { version = "6", features = ["rayon"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "qoi", "rayon", "tiff", "webp"] }
+libc = "0.2"
+md-5 = "0.10"
+moxcms = "0.8"
+png = "0.18"
+rayon = "1.12"
+resvg = "0.51"
+rustix = { version = "1", features = ["event", "fs", "pipe"] }
+serde_json = "1"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-client = "0.31"
+
+[profile.release]
+incremental = true

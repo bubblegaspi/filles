@@ -1,0 +1,351 @@
+//! Una pestaña: qué carpeta enseña, qué hay elegido en ella y por dónde se ha pasado.
+
+use crate::leer::{Buscador, Busqueda, Entrada, Orden, leer, ordenar};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
+use std::time::Instant;
+
+pub type Lectura = Result<Vec<Arc<Entrada>>, String>;
+
+/// Un sitio por el que se pasó, para volver a dejarlo como estaba.
+struct Sitio {
+    ruta: PathBuf,
+    desplaz: f32,
+    foco: Option<PathBuf>,
+}
+
+pub struct Pestana {
+    pub id: u64,
+    pub ruta: PathBuf,
+    todas: Vec<Arc<Entrada>>,
+    halladas: Vec<Arc<Entrada>>,
+    /// Lo que se ve, ya filtrado y en orden.
+    pub vista: Vec<Arc<Entrada>>,
+    pub elegidas: HashSet<PathBuf>,
+    /// Dónde están las flechas.
+    pub foco: Option<usize>,
+    /// Desde dónde se elige con Mayús.
+    ancla: usize,
+    pub busqueda: Option<String>,
+    buscador: Option<Buscador>,
+    /// Desde cuándo se espera la lectura de una carpeta nueva.
+    pub cargando: Option<Instant>,
+    pub fallo: Option<String>,
+    atras: Vec<Sitio>,
+    adelante: Vec<Sitio>,
+    pub desplaz: f32,
+    /// Hay que ponerse aquí en el próximo cuadro.
+    pub poner_desplaz: Option<f32>,
+    /// Hay que mover la vista hasta que se vea el foco.
+    pub seguir_foco: bool,
+    al_llegar: Option<PathBuf>,
+    lectura: Option<mpsc::Receiver<(PathBuf, Lectura)>>,
+}
+
+impl Pestana {
+    pub fn nueva(id: u64, ruta: PathBuf, elegida: Option<PathBuf>) -> Self {
+        Self {
+            id,
+            ruta,
+            todas: vec![],
+            halladas: vec![],
+            vista: vec![],
+            elegidas: elegida.iter().cloned().collect(),
+            foco: None,
+            ancla: 0,
+            busqueda: None,
+            buscador: None,
+            cargando: Some(Instant::now()),
+            fallo: None,
+            atras: vec![],
+            adelante: vec![],
+            desplaz: 0.0,
+            poner_desplaz: Some(0.0),
+            seguir_foco: elegida.is_some(),
+            al_llegar: elegida,
+            lectura: None,
+        }
+    }
+
+    pub fn nombre(&self) -> String {
+        if self.ruta == crate::lugares::casa() {
+            return crate::idioma::t("Inicio", "Home").into();
+        }
+        if self.ruta == crate::lugares::papelera() {
+            return crate::idioma::t("Papelera", "Trash").into();
+        }
+        self.ruta.file_name().map_or_else(|| "/".into(), |n| n.to_string_lossy().into_owned())
+    }
+
+    /// Lee la carpeta en otro hilo. Lo que se ve no cambia hasta que esté.
+    pub fn pedir(&mut self, avisar: impl Fn() + Send + 'static) {
+        let (mandar, recibir) = mpsc::channel();
+        let ruta = self.ruta.clone();
+        std::thread::spawn(move || {
+            let l = leer(&ruta);
+            _ = mandar.send((ruta, l));
+            avisar();
+        });
+        self.lectura = Some(recibir);
+    }
+
+    /// Recoge lo que haya llegado.
+    pub fn recoger(&mut self, orden: Orden, ocultas: bool) {
+        if let Some((ruta, l)) = self.lectura.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.lectura = None;
+            if ruta == self.ruta {
+                self.llego(l, orden, ocultas);
+            }
+        }
+        let Some((nuevas, sigue)) = self.buscador.as_ref().map(Buscador::recoger) else { return };
+        if !nuevas.is_empty() {
+            let mut nuevas = nuevas;
+            ordenar(&mut nuevas, orden);
+            self.halladas.extend(nuevas.iter().cloned());
+            // Van al final: que lo que ya se ve no se mueva de sitio.
+            self.vista.extend(nuevas);
+        }
+        if !sigue {
+            self.buscador = None;
+        }
+    }
+
+    pub fn llego(&mut self, l: Lectura, orden: Orden, ocultas: bool) {
+        self.cargando = None;
+        self.fallo = l.as_ref().err().cloned();
+        self.todas = l.unwrap_or_default();
+        self.arreglar(orden, ocultas);
+        if let Some(r) = self.al_llegar.take() {
+            self.foco = self.vista.iter().position(|e| e.ruta == r);
+            self.ancla = self.foco.unwrap_or(0);
+        }
+    }
+
+    pub fn elegida(&self, i: usize) -> bool {
+        self.vista.get(i).is_some_and(|e| self.elegidas.contains(&e.ruta))
+    }
+
+    pub fn buscando(&self) -> bool {
+        self.buscador.is_some()
+    }
+
+    /// Vuelve a filtrar y ordenar, sin perder lo elegido que siga estando.
+    pub fn arreglar(&mut self, orden: Orden, ocultas: bool) {
+        let foco = self.foco.and_then(|i| self.vista.get(i)).map(|e| e.ruta.clone());
+        let que = Busqueda::nueva(self.busqueda.as_deref().unwrap_or_default());
+        let vale = |e: &&Arc<Entrada>| (ocultas || !e.oculta()) && que.vale(&e.nombre);
+        self.vista = self.todas.iter().filter(vale).cloned().collect();
+        ordenar(&mut self.vista, orden);
+        if !que.vacia() {
+            self.vista.extend(self.halladas.iter().cloned());
+        }
+        if !self.elegidas.is_empty() {
+            let hay: HashSet<&PathBuf> = self.vista.iter().map(|e| &e.ruta).collect();
+            self.elegidas.retain(|r| hay.contains(r));
+        }
+        self.foco = foco.and_then(|r| self.vista.iter().position(|e| e.ruta == r));
+        self.ancla = self.foco.unwrap_or(0);
+    }
+
+    pub fn buscar(&mut self, texto: Option<String>, orden: Orden, ocultas: bool, avisar: impl Fn() + Send + 'static) {
+        self.busqueda = texto;
+        self.halladas.clear();
+        let que = Busqueda::nueva(self.busqueda.as_deref().unwrap_or_default());
+        self.buscador = (!que.vacia()).then(|| Buscador::nuevo(self.ruta.clone(), que, ocultas, avisar));
+        self.elegidas.clear();
+        self.foco = None;
+        self.arreglar(orden, ocultas);
+        self.poner_desplaz = Some(0.0);
+    }
+
+    fn sitio(&self) -> Sitio {
+        let foco = self.foco.and_then(|i| self.vista.get(i)).map(|e| e.ruta.clone());
+        Sitio { ruta: self.ruta.clone(), desplaz: self.desplaz, foco }
+    }
+
+    fn cambiar(&mut self, a: Sitio) {
+        self.ruta = a.ruta;
+        self.busqueda = None;
+        self.buscador = None;
+        self.halladas.clear();
+        self.elegidas = a.foco.iter().cloned().collect();
+        self.foco = None;
+        self.al_llegar = a.foco;
+        self.poner_desplaz = Some(a.desplaz);
+        self.cargando = Some(Instant::now());
+    }
+
+    /// Después hay que `pedir`.
+    pub fn ir(&mut self, ruta: PathBuf) {
+        if ruta == self.ruta && self.busqueda.is_none() {
+            return;
+        }
+        // Al subir, queda señalada la carpeta de la que se viene.
+        let foco = self.ruta.ancestors().find(|a| a.parent() == Some(&ruta)).map(Path::to_owned);
+        self.atras.push(self.sitio());
+        self.adelante.clear();
+        self.seguir_foco = foco.is_some();
+        self.cambiar(Sitio { ruta, desplaz: 0.0, foco });
+    }
+
+    pub fn puede(&self, adelante: bool) -> bool {
+        !if adelante { &self.adelante } else { &self.atras }.is_empty()
+    }
+
+    pub fn volver(&mut self, adelante: bool) -> bool {
+        let aqui = self.sitio();
+        let (de, a) =
+            if adelante { (&mut self.adelante, &mut self.atras) } else { (&mut self.atras, &mut self.adelante) };
+        let Some(s) = de.pop() else { return false };
+        a.push(aqui);
+        self.cambiar(s);
+        true
+    }
+
+    /// Un clic en uno: solo ese; con Ctrl se pone o se quita; con Mayús, todos hasta él.
+    pub fn elegir(&mut self, i: usize, ctrl: bool, mayus: bool) {
+        let Some(e) = self.vista.get(i) else { return };
+        if mayus {
+            let (a, b) = (self.ancla.min(i), self.ancla.max(i).min(self.vista.len() - 1));
+            if !ctrl {
+                self.elegidas.clear();
+            }
+            self.elegidas.extend(self.vista[a.min(b)..=b].iter().map(|e| e.ruta.clone()));
+        } else {
+            let ruta = e.ruta.clone();
+            if !ctrl {
+                self.elegidas.clear();
+                self.elegidas.insert(ruta);
+            } else if !self.elegidas.remove(&ruta) {
+                self.elegidas.insert(ruta);
+            }
+            self.ancla = i;
+        }
+        self.foco = Some(i);
+    }
+
+    /// Las flechas: `pasos` es 1 al siguiente, y las columnas a la fila de abajo.
+    pub fn mover(&mut self, pasos: isize, mayus: bool) {
+        let Some(ultimo) = self.vista.len().checked_sub(1) else { return };
+        let i = match self.foco {
+            None if pasos < 0 => ultimo,
+            None => 0,
+            Some(f) => {
+                let a = f as isize + pasos;
+                // Desde la última fila completa se baja a la que está a medias; en los bordes no se mueve.
+                if (0..=ultimo as isize).contains(&a) {
+                    a as usize
+                } else if a > 0 && pasos > 1 {
+                    ultimo
+                } else {
+                    f
+                }
+            }
+        };
+        self.elegir(i, false, mayus);
+        self.seguir_foco = true;
+    }
+
+    pub fn todas(&mut self) {
+        self.elegidas = self.vista.iter().map(|e| e.ruta.clone()).collect();
+    }
+
+    pub fn ninguna(&mut self) {
+        self.elegidas.clear();
+        self.foco = None;
+        self.ancla = 0;
+    }
+
+    /// Las elegidas, en el orden en que se ven.
+    pub fn que_hay_elegido(&self) -> Vec<Arc<Entrada>> {
+        self.vista.iter().filter(|e| self.elegidas.contains(&e.ruta)).cloned().collect()
+    }
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+    use crate::leer::pruebas::con;
+
+    fn abierta(d: &Path) -> Pestana {
+        let mut p = Pestana::nueva(1, d.to_owned(), None);
+        p.llego(leer(d), Orden::default(), false);
+        p
+    }
+
+    fn elegidas(p: &Pestana) -> Vec<String> {
+        p.que_hay_elegido().iter().map(|e| e.nombre.clone()).collect()
+    }
+
+    #[test]
+    fn se_elige_con_ctrl_y_mayus() {
+        let d = con("elegir", &["a", "b", "c", "d", "e", ".f"]);
+        let mut p = abierta(&d);
+        assert_eq!(p.vista.len(), 5);
+        p.elegir(1, false, false);
+        p.elegir(3, false, true);
+        assert_eq!(elegidas(&p), ["b", "c", "d"]);
+        p.elegir(2, true, false);
+        assert_eq!(elegidas(&p), ["b", "d"]);
+        p.elegir(4, false, true);
+        assert_eq!(elegidas(&p), ["c", "d", "e"]);
+        p.elegir(0, false, false);
+        assert_eq!(elegidas(&p), ["a"]);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn las_flechas_no_se_salen() {
+        let d = con("flechas", &["a", "b", "c", "d", "e"]);
+        let mut p = abierta(&d);
+        p.mover(1, false);
+        assert_eq!(p.foco, Some(0));
+        p.mover(-3, false);
+        assert_eq!(p.foco, Some(0));
+        p.mover(3, false);
+        p.mover(3, false);
+        assert_eq!(p.foco, Some(4));
+        p.mover(1, false);
+        assert_eq!(p.foco, Some(4));
+        p.mover(-1, true);
+        assert_eq!(elegidas(&p), ["d", "e"]);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn al_cambiar_la_carpeta_sigue_elegido_lo_que_queda() {
+        let d = con("cambia", &["a", "b", "c"]);
+        let mut p = abierta(&d);
+        p.todas();
+        p.foco = Some(2);
+        std::fs::remove_file(d.join("a")).unwrap();
+        std::fs::write(d.join("0"), "").unwrap();
+        p.llego(leer(&d), Orden::default(), false);
+        assert_eq!((elegidas(&p), p.foco), (vec!["b".into(), "c".into()], Some(2)));
+        std::fs::remove_dir_all(d).unwrap();
+        p.llego(leer(&p.ruta), Orden::default(), false);
+        assert!(p.fallo.is_some() && p.vista.is_empty() && p.foco.is_none());
+    }
+
+    #[test]
+    fn volver_deja_todo_como_estaba() {
+        let d = con("volver", &["x/y/z", "x/otra", "w"]);
+        let mut p = abierta(&d);
+        p.elegir(0, false, false);
+        p.desplaz = 55.0;
+        p.ir(d.join("x"));
+        assert!(p.cargando.is_some() && p.elegidas.is_empty());
+        p.llego(leer(&p.ruta), Orden::default(), false);
+        assert!(p.volver(false) && !p.puede(false) && p.puede(true));
+        assert_eq!((p.poner_desplaz, &p.ruta), (Some(55.0), &d));
+        p.llego(leer(&p.ruta), Orden::default(), false);
+        assert_eq!((elegidas(&p), p.foco), (vec!["x".into()], Some(0)));
+        // Al subir dos de golpe se señala por dónde se venía.
+        p.ir(d.join("x/y"));
+        p.ir(d.clone());
+        p.llego(leer(&p.ruta), Orden::default(), false);
+        assert_eq!(elegidas(&p), ["x"]);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}

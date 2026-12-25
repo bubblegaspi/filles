@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Filles
+GenericName=Explorador de archivos
+GenericName[en]=File Manager
+Comment=Mira y abre tus archivos
+Comment[en]=Look at your files and open them
+Exec=filles %U
+Icon=filles
+Terminal=false
+Categories=System;FileTools;FileManager;
+Keywords=archivos;carpetas;explorador;gestor;files;folders;manager;
+MimeType=inode/directory;
+StartupWMClass=filles

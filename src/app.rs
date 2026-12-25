@@ -1,0 +1,948 @@
+//! La ventana: las órdenes, el teclado, y los archivos en cuadrícula o en lista. Lo de alrededor está en `mandos.rs`.
+
+use crate::ajustes::{Ajustes, FILAS, TAMANOS};
+use crate::arrastre::Arrastre;
+use crate::cristal::Cristal;
+use crate::dibujos::Dibujos;
+use crate::idioma::t;
+use crate::leer::{Entrada, Orden, Por};
+use crate::lugares::{self, Lugar};
+use crate::mandos::Menu;
+use crate::miniaturas::direccion;
+use crate::mirar::Mirador;
+use crate::pestana::Pestana;
+use crate::tema::{self, Vigia};
+use crate::texto::{fecha, peso};
+use crate::tipos::descripcion;
+use eframe::egui::{
+    self, Align, Color32, Context, CornerRadius, Event, FontId, Id, Key, Modifiers, PointerButton, Pos2, Rect, Sense,
+    Stroke, StrokeKind, Ui, UiBuilder, Vec2, ViewportCommand, epaint::RectShape, pos2, text::LayoutJob,
+    text::TextWrapping, vec2,
+};
+use std::collections::HashSet;
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+
+/// Abrir más de golpe casi siempre es sin querer.
+const MUCHOS: usize = 15;
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Accion {
+    Ir(PathBuf),
+    /// Abre lo elegido; con `true`, las carpetas en otra pestaña.
+    Abrir(bool),
+    EnPestana(PathBuf),
+    Volver(bool),
+    Subir,
+    Recargar,
+    Pestana(usize),
+    /// A la de al lado.
+    Pasar(isize),
+    CerrarPestana(usize),
+    Buscar,
+    EscribirRuta,
+    Vista(bool),
+    Acercar(isize),
+    Ocultas,
+    Barra,
+    Ordenar(Por),
+    AlReves,
+    Todas,
+    CopiarRuta,
+    Opciones(Pos2),
+    Salir,
+}
+
+pub struct App {
+    pub pestanas: Vec<Pestana>,
+    pub cual: usize,
+    siguiente_id: u64,
+    pub ajustes: Ajustes,
+    pub vigia: Vigia,
+    pub cristal: Cristal,
+    dibujos: Dibujos,
+    pub lugares: Vec<Vec<Lugar>>,
+    /// Lo que queda libre en el disco de la carpeta que se ve.
+    pub libre: Option<u64>,
+    mirador: Mirador,
+    cambio: Arc<AtomicBool>,
+    arrastre: Option<Arrastre>,
+    /// Se empezó un arrastre: hay que decirle a egui que el botón ya no está pulsado.
+    soltar: bool,
+    /// Desde dónde se elige con un recuadro, y lo que ya estaba elegido.
+    recuadro: Option<(Pos2, HashSet<PathBuf>)>,
+    /// Cuándo se abrió algo por última vez con el ratón.
+    abierto: Instant,
+    columnas: usize,
+    /// Lo que se ve de alto, para Re Pág y Av Pág.
+    pub alto: f32,
+    pub menu: Option<Menu>,
+    /// La ruta que se está escribiendo.
+    pub escribiendo: Option<String>,
+    /// Cambia cada vez que se abre un campo, para que empiece de cero.
+    pub campo: u64,
+    pub aviso: Option<(String, Instant)>,
+    avisos: (Sender<String>, Receiver<String>),
+    con_foco: bool,
+    titulo: String,
+}
+
+impl App {
+    pub fn nueva(abrir: Vec<(PathBuf, Option<PathBuf>)>, cc: &eframe::CreationContext) -> Self {
+        let ctx = &cc.egui_ctx;
+        tema::preparar(ctx);
+        let cambio = Arc::new(AtomicBool::new(false));
+        let (suyo, su_ctx) = (cambio.clone(), ctx.clone());
+        let mirador = Mirador::nuevo(move || {
+            suyo.store(true, Relaxed);
+            su_ctx.request_repaint();
+        });
+        let punteros = cc.display_handle().ok().zip(cc.window_handle().ok()).map(|(d, v)| (d.as_raw(), v.as_raw()));
+        let arrastre = match punteros {
+            // SAFETY: son los de esta ventana, y `on_exit` suelta el arrastre antes de que se cierre.
+            Some((RawDisplayHandle::Wayland(d), RawWindowHandle::Wayland(v))) => unsafe {
+                Arrastre::nuevo(d.display.as_ptr(), v.surface.as_ptr())
+            },
+            _ => None,
+        };
+        let mut a = Self {
+            pestanas: vec![],
+            cual: 0,
+            siguiente_id: 0,
+            ajustes: Ajustes::leer(),
+            vigia: Vigia::default(),
+            cristal: Cristal::default(),
+            dibujos: Dibujos::nuevos(ctx),
+            lugares: lugares::lugares(),
+            libre: None,
+            mirador,
+            cambio,
+            arrastre,
+            soltar: false,
+            recuadro: None,
+            abierto: Instant::now(),
+            columnas: 1,
+            alto: 400.0,
+            menu: None,
+            escribiendo: None,
+            campo: 0,
+            aviso: None,
+            avisos: channel(),
+            con_foco: false,
+            titulo: String::new(),
+        };
+        for (d, elegida) in abrir {
+            a.abrir_pestana(ctx, d, elegida);
+        }
+        a.poner_pestana(ctx, 0);
+        a
+    }
+
+    pub fn p(&mut self) -> &mut Pestana {
+        &mut self.pestanas[self.cual]
+    }
+
+    pub fn orden(&self) -> Orden {
+        self.ajustes.orden(&self.pestanas[self.cual].ruta)
+    }
+
+    pub fn avisar(&mut self, texto: impl Into<String>) {
+        self.aviso = Some((texto.into(), Instant::now() + Duration::from_secs(5)));
+    }
+
+    fn abrir_pestana(&mut self, ctx: &Context, ruta: PathBuf, elegida: Option<PathBuf>) {
+        self.siguiente_id += 1;
+        let mut p = Pestana::nueva(self.siguiente_id, ruta, elegida);
+        p.pedir(repintar(ctx));
+        // Al lado de la que se está viendo.
+        let i = (self.cual + 1).min(self.pestanas.len());
+        self.pestanas.insert(i, p);
+        self.cual = i;
+    }
+
+    fn poner_pestana(&mut self, ctx: &Context, i: usize) {
+        self.cual = i.min(self.pestanas.len() - 1);
+        self.llegar(ctx);
+    }
+
+    /// Se ve otra carpeta: hay que leerla y mirar sus cambios.
+    fn llegar(&mut self, ctx: &Context) {
+        (self.escribiendo, self.menu, self.recuadro) = (None, None, None);
+        let p = &mut self.pestanas[self.cual];
+        p.poner_desplaz.get_or_insert(p.desplaz);
+        p.pedir(repintar(ctx));
+        self.mirador.poner(&p.ruta);
+        self.libre = rustix::fs::statvfs(&p.ruta).ok().map(|s| s.f_bavail * s.f_frsize);
+    }
+
+    fn rearreglar(&mut self) {
+        let (orden, ocultas) = (self.orden(), self.ajustes.ocultas);
+        self.p().arreglar(orden, ocultas);
+        self.p().seguir_foco = true;
+    }
+
+    pub fn buscar(&mut self, ctx: &Context, texto: Option<String>) {
+        let (orden, ocultas, avisar) = (self.orden(), self.ajustes.ocultas, repintar(ctx));
+        self.p().buscar(texto, orden, ocultas, avisar);
+    }
+
+    pub fn hacer(&mut self, ctx: &Context, a: Accion) {
+        match a {
+            Accion::Ir(r) => {
+                if !r.is_dir() {
+                    return self.avisar(format!("{}: {}", t("No se puede abrir", "Cannot open"), r.display()));
+                }
+                self.p().ir(r);
+                self.llegar(ctx);
+            }
+            Accion::Abrir(otra) => self.abrir(ctx, otra),
+            Accion::EnPestana(r) => {
+                self.abrir_pestana(ctx, r, None);
+                self.llegar(ctx);
+            }
+            Accion::Volver(adelante) => {
+                if self.p().volver(adelante) {
+                    self.llegar(ctx);
+                }
+            }
+            Accion::Subir => {
+                if let Some(d) = self.p().ruta.parent().map(PathBuf::from) {
+                    self.hacer(ctx, Accion::Ir(d));
+                }
+            }
+            Accion::Recargar => {
+                self.lugares = lugares::lugares();
+                self.llegar(ctx);
+            }
+            Accion::Pestana(i) if i < self.pestanas.len() => self.poner_pestana(ctx, i),
+            Accion::Pestana(_) => {}
+            Accion::Pasar(n) => {
+                let hay = self.pestanas.len() as isize;
+                self.poner_pestana(ctx, (self.cual as isize + n).rem_euclid(hay) as usize);
+            }
+            Accion::CerrarPestana(i) => {
+                if self.pestanas.len() == 1 {
+                    return ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+                self.pestanas.remove(i);
+                let cual = if self.cual > i { self.cual - 1 } else { self.cual };
+                self.poner_pestana(ctx, cual);
+            }
+            Accion::Buscar => {
+                if self.p().busqueda.is_some() {
+                    return self.buscar(ctx, None);
+                }
+                self.campo += 1;
+                self.escribiendo = None;
+                self.buscar(ctx, Some(String::new()));
+            }
+            Accion::EscribirRuta => {
+                if self.p().busqueda.is_some() {
+                    self.buscar(ctx, None);
+                }
+                self.campo += 1;
+                let mut r = self.p().ruta.to_string_lossy().into_owned();
+                if !r.ends_with('/') {
+                    r.push('/');
+                }
+                self.escribiendo = Some(r);
+            }
+            Accion::Vista(lista) => {
+                self.ajustes.lista = lista;
+                self.p().seguir_foco = true;
+            }
+            Accion::Acercar(n) => {
+                self.ajustes.acercar(n);
+                self.p().seguir_foco = true;
+            }
+            Accion::Ocultas => {
+                self.ajustes.ocultas = !self.ajustes.ocultas;
+                if let Some(b) = self.p().busqueda.clone() {
+                    self.buscar(ctx, Some(b));
+                }
+                self.rearreglar();
+            }
+            Accion::Barra => self.ajustes.barra = !self.ajustes.barra,
+            Accion::Ordenar(por) => {
+                let antes = self.orden();
+                // Lo primero que se quiere ver es lo más nuevo o lo más grande.
+                let al_reves = if antes.por == por { !antes.al_reves } else { matches!(por, Por::Fecha | Por::Tam) };
+                let ruta = self.p().ruta.clone();
+                self.ajustes.poner_orden(&ruta, Orden { por, al_reves });
+                self.rearreglar();
+            }
+            Accion::AlReves => self.hacer(ctx, Accion::Ordenar(self.orden().por)),
+            Accion::Todas => self.p().todas(),
+            Accion::CopiarRuta => {
+                let mut v: Vec<_> =
+                    self.p().que_hay_elegido().iter().map(|e| e.ruta.to_string_lossy().into_owned()).collect();
+                if v.is_empty() {
+                    v.push(self.p().ruta.to_string_lossy().into_owned());
+                }
+                self.avisar(if v.len() == 1 {
+                    t("Ruta copiada", "Path copied")
+                } else {
+                    t("Rutas copiadas", "Paths copied")
+                });
+                ctx.copy_text(v.join("\n"));
+            }
+            Accion::Opciones(en) => self.menu = Some(Menu::opciones(en)),
+            Accion::Salir => {
+                if self.menu.is_some() || self.escribiendo.is_some() {
+                    (self.menu, self.escribiendo) = (None, None);
+                } else if self.p().busqueda.is_some() {
+                    self.buscar(ctx, None);
+                } else {
+                    self.p().ninguna();
+                }
+            }
+        }
+    }
+
+    fn abrir(&mut self, ctx: &Context, otra: bool) {
+        let v = self.p().que_hay_elegido();
+        if v.len() > MUCHOS {
+            return self.avisar(t("Son demasiados para abrirlos a la vez", "That is too many to open at once"));
+        }
+        let (carpetas, archivos): (Vec<_>, Vec<_>) = v.into_iter().partition(|e| e.carpeta);
+        for a in archivos {
+            self.lanzar(ctx, &a);
+        }
+        match carpetas.as_slice() {
+            [una] if !otra => self.hacer(ctx, Accion::Ir(una.ruta.clone())),
+            varias => varias.iter().for_each(|c| self.hacer(ctx, Accion::EnPestana(c.ruta.clone()))),
+        }
+    }
+
+    /// Con el programa que tenga puesto el sistema para ese tipo.
+    fn lanzar(&self, ctx: &Context, e: &Entrada) {
+        let (mandar, ctx) = (self.avisos.0.clone(), ctx.clone());
+        let (ruta, nombre) = (e.ruta.clone(), e.nombre.clone());
+        std::thread::spawn(move || {
+            let mut c = Command::new("gio");
+            c.arg("open").arg(&ruta).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            if let Some(d) = ruta.parent() {
+                c.current_dir(d);
+            }
+            // En su propio grupo: que siga abierto al cerrar esta ventana.
+            if !c.process_group(0).status().is_ok_and(|s| s.success()) {
+                let no = t("No hay ningún programa que abra", "There is no program to open");
+                _ = mandar.send(format!("{no} «{nombre}»"));
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn teclas(&mut self, ctx: &Context) {
+        use Accion::*;
+        let en_campo = self.escribiendo.is_some() || self.p().busqueda.is_some();
+        let (columnas, filas) = (self.columnas as isize, (self.alto / self.celda_alto()) as isize);
+        let (mut v, mut pasos, mut escrito) = (vec![], vec![], String::new());
+        let (ruta_a_medias, lista) = (self.escribiendo.is_some(), self.ajustes.lista);
+        ctx.input_mut(|i| {
+            i.events.retain(|e| {
+                let (key, m) = match e {
+                    Event::Key { key, pressed: true, modifiers, .. } => (*key, *modifiers),
+                    Event::PointerButton { button: PointerButton::Extra1, pressed: true, .. } => {
+                        v.push(Volver(false));
+                        return true;
+                    }
+                    Event::PointerButton { button: PointerButton::Extra2, pressed: true, .. } => {
+                        v.push(Volver(true));
+                        return true;
+                    }
+                    // Escribir sin más empieza a buscar.
+                    Event::Text(s) if !en_campo && !s.trim().is_empty() => {
+                        escrito.push_str(s);
+                        return false;
+                    }
+                    _ => return true,
+                };
+                let ctrl = m.command;
+                let accion = match key {
+                    Key::Escape => Salir,
+                    Key::T if ctrl => EnPestana(PathBuf::new()),
+                    Key::W if ctrl => CerrarPestana(usize::MAX),
+                    Key::L if ctrl => EscribirRuta,
+                    Key::F if ctrl => Buscar,
+                    Key::H if ctrl => Ocultas,
+                    Key::R if ctrl => Recargar,
+                    Key::F5 => Recargar,
+                    Key::F9 => Barra,
+                    Key::Tab if ctrl => Pasar(if m.shift { -1 } else { 1 }),
+                    Key::PageUp if ctrl => Pasar(-1),
+                    Key::PageDown if ctrl => Pasar(1),
+                    Key::Num1 if ctrl => Vista(true),
+                    Key::Num2 if ctrl => Vista(false),
+                    Key::Plus | Key::Equals if ctrl => Acercar(1),
+                    Key::Minus if ctrl => Acercar(-1),
+                    Key::ArrowLeft if m.alt => Volver(false),
+                    Key::ArrowRight if m.alt => Volver(true),
+                    Key::ArrowUp if m.alt => Subir,
+                    Key::Num1
+                    | Key::Num2
+                    | Key::Num3
+                    | Key::Num4
+                    | Key::Num5
+                    | Key::Num6
+                    | Key::Num7
+                    | Key::Num8
+                    | Key::Num9
+                        if m.alt =>
+                    {
+                        Pestana(key as usize - Key::Num1 as usize)
+                    }
+                    // Al escribir una ruta, lo demás es del campo.
+                    _ if ruta_a_medias => return true,
+                    Key::Enter => Abrir(ctrl),
+                    Key::ArrowDown => return (pasos.push((columnas, m.shift)), false).1,
+                    Key::ArrowUp => return (pasos.push((-columnas, m.shift)), false).1,
+                    Key::PageDown => return (pasos.push((columnas * filas.max(1), m.shift)), false).1,
+                    Key::PageUp => return (pasos.push((-columnas * filas.max(1), m.shift)), false).1,
+                    // Y al buscar, lo que mueve el cursor.
+                    _ if en_campo => return true,
+                    Key::ArrowRight if !lista => return (pasos.push((1, m.shift)), false).1,
+                    Key::ArrowLeft if !lista => return (pasos.push((-1, m.shift)), false).1,
+                    Key::Home => return (pasos.push((isize::MIN, m.shift)), false).1,
+                    Key::End => return (pasos.push((isize::MAX, m.shift)), false).1,
+                    Key::Backspace => Subir,
+                    Key::A if ctrl => Todas,
+                    Key::C if ctrl && m.shift => CopiarRuta,
+                    _ => return true,
+                };
+                v.push(accion);
+                false
+            });
+        });
+        for (n, mayus) in pasos {
+            let p = self.p();
+            match n {
+                isize::MIN | isize::MAX if !p.vista.is_empty() => {
+                    p.elegir(if n > 0 { p.vista.len() - 1 } else { 0 }, false, mayus);
+                    p.seguir_foco = true;
+                }
+                // Fuera de la primera fila no hay nada: se queda donde está.
+                isize::MIN | isize::MAX => {}
+                n => p.mover(n, mayus),
+            }
+        }
+        for a in v {
+            let a = match a {
+                EnPestana(_) => EnPestana(self.p().ruta.clone()),
+                CerrarPestana(_) => CerrarPestana(self.cual),
+                // Sin nada elegido, al buscar se abre lo primero.
+                Abrir(otra) => {
+                    if self.p().elegidas.is_empty() && en_campo {
+                        self.p().elegir(0, false, false);
+                    }
+                    Abrir(otra)
+                }
+                a => a,
+            };
+            self.hacer(ctx, a);
+        }
+        if !escrito.is_empty() {
+            self.campo += 1;
+            self.menu = None;
+            self.buscar(ctx, Some(escrito));
+        }
+    }
+
+    fn celda_alto(&self) -> f32 {
+        if self.ajustes.lista { FILAS[self.ajustes.fila] } else { TAMANOS[self.ajustes.tam] + 64.0 }
+    }
+
+    /// Dónde va cada archivo, dentro de lo que se desplaza.
+    fn rejilla(&self, ancho: f32, arriba: f32) -> Rejilla {
+        let n = self.pestanas[self.cual].vista.len();
+        let alto = self.celda_alto();
+        let util = ancho - 2.0 * LADOS;
+        let (columnas, celda, ficha) = if self.ajustes.lista {
+            (1, vec2(util, alto), vec2(util, alto - 2.0))
+        } else {
+            let justo = (TAMANOS[self.ajustes.tam] + 36.0).max(104.0);
+            let c = ((util / justo) as usize).max(1);
+            // Lo que sobra se reparte entre ellas.
+            let celda = vec2(util / c as f32, alto);
+            (c, celda, vec2((justo + 4.0).min(celda.x - 8.0), alto - 8.0))
+        };
+        Rejilla { n, columnas, celda, ficha, origen: pos2(LADOS, arriba) }
+    }
+
+    /// Los archivos. `cabeza` es lo que tapa la cabecera.
+    fn archivos(&mut self, ui: &mut Ui, zona: Rect, cabeza: f32) -> Option<Accion> {
+        let ctx = ui.ctx().clone();
+        let g = self.rejilla(zona.width(), cabeza + 6.0);
+        (self.columnas, self.alto) = (g.columnas, zona.height() - cabeza - 12.0);
+        let total = g.alto() + 14.0;
+        let p = &mut self.pestanas[self.cual];
+        let maximo = (total - zona.height()).max(0.0);
+        // Si aún se está leyendo la carpeta, el foco es de la de antes.
+        if p.cargando.is_none()
+            && std::mem::take(&mut p.seguir_foco)
+            && let Some(f) = p.foco
+        {
+            let r = g.celda_de(f);
+            let en = p.poner_desplaz.unwrap_or(p.desplaz);
+            let abajo = r.bottom() + 8.0 - zona.height();
+            let a = if abajo - r.top() > -cabeza {
+                r.top() - cabeza - 6.0
+            } else {
+                en.min(r.top() - cabeza - 6.0).max(abajo)
+            };
+            if a != en {
+                p.poner_desplaz = Some(a);
+            }
+        }
+        let mut area = egui::ScrollArea::vertical()
+            .id_salt(p.id)
+            .auto_shrink(false)
+            .scroll_source(egui::scroll_area::ScrollSource {
+                drag: egui::scroll_area::DragScroll::Never,
+                ..Default::default()
+            })
+            .scroll_bar_rect(Rect::from_min_max(zona.min + vec2(0.0, cabeza), zona.max - vec2(2.0, 6.0)));
+        if p.cargando.is_none()
+            && let Some(d) = p.poner_desplaz.take()
+        {
+            area = area.vertical_scroll_offset(d.clamp(0.0, maximo));
+        }
+        let mut hijo = ui.new_child(UiBuilder::new().max_rect(zona).id_salt("archivos"));
+        hijo.set_clip_rect(zona);
+        let salida = area.show_viewport(&mut hijo, |ui, _| {
+            ui.set_min_size(vec2(zona.width(), total));
+            let origen = ui.min_rect().min;
+            let hacer = self.raton(ui, zona, origen, &g);
+            let a = ((zona.top() - origen.y - g.origen.y) / g.celda.y).floor().max(0.0) as usize;
+            let b = ((zona.bottom() - origen.y - g.origen.y) / g.celda.y).ceil().max(0.0) as usize;
+            for i in (a * g.columnas).min(g.n)..(b * g.columnas).min(g.n) {
+                let r = g.ficha_de(i).translate(origen.to_vec2());
+                let e = self.pestanas[self.cual].vista[i].clone();
+                if self.ajustes.lista { self.fila(ui, r, i, &e) } else { self.ficha(ui, r, i, &e) }
+            }
+            if let Some((de, _)) = &self.recuadro
+                && let Some(a) = ctx.pointer_latest_pos()
+            {
+                let r = Rect::from_two_pos(*de + origen.to_vec2(), a);
+                let c = self.vigia.tema.acento;
+                ui.painter().rect(
+                    r,
+                    3.0,
+                    c.gamma_multiply(0.14),
+                    Stroke::new(1.0, c.gamma_multiply(0.7)),
+                    StrokeKind::Inside,
+                );
+            }
+            hacer
+        });
+        self.pestanas[self.cual].desplaz = salida.state.clamped_offset().y;
+        self.nada(ui, zona, cabeza);
+        salida.inner
+    }
+
+    /// Lo que cambie qué se ve se devuelve, para hacerlo después de dibujar: `g` es de lo que hay ahora.
+    fn raton(&mut self, ui: &mut Ui, zona: Rect, origen: Pos2, g: &Rejilla) -> Option<Accion> {
+        let ctx = ui.ctx().clone();
+        let resp = ui.interact(zona, ui.scope_id().with("fondo"), Sense::click_and_drag());
+        // Mientras llega otra carpeta, lo que se ve es la de antes.
+        if self.p().cargando.is_some() {
+            return None;
+        }
+        let (m, desde, ahora) = ctx.input(|i| (i.modifiers, i.pointer.press_origin(), i.pointer.latest_pos()));
+        let (ctrl, mayus) = (m.command, m.shift);
+        let en = |x: Pos2| g.en(x - origen.to_vec2());
+        let apretado = |b| resp.contains_pointer() && ctx.input(|i| i.pointer.button_pressed(b));
+        let encima = resp.is_pointer_button_down_on() || resp.contains_pointer() && !ctx.egui_is_using_pointer();
+        if encima && let Some(x) = ahora {
+            if apretado(PointerButton::Primary) && resp.is_pointer_button_down_on() {
+                match en(x) {
+                    // Si ya estaba elegido no cambia nada todavía: quizá se vayan a arrastrar todos.
+                    Some(i) if self.p().elegida(i) && !ctrl && !mayus => self.p().foco = Some(i),
+                    Some(i) => self.p().elegir(i, ctrl, mayus),
+                    None if !ctrl && !mayus => self.p().ninguna(),
+                    None => {}
+                }
+            }
+            if apretado(PointerButton::Secondary) && resp.is_pointer_button_down_on() {
+                match en(x) {
+                    Some(i) if !self.p().elegida(i) => self.p().elegir(i, false, false),
+                    Some(_) => {}
+                    None => self.p().ninguna(),
+                }
+                self.menu = Some(Menu::archivos(x));
+            }
+        }
+        if let Some(i) = resp.interact_pointer_pos().and_then(en) {
+            // egui cuenta como triple un doble clic que venga justo después de otro clic en otro sitio.
+            let doble = resp.double_clicked() || resp.triple_clicked() && self.abierto.elapsed() > TRIPLE;
+            if doble && !ctrl && !mayus {
+                self.abierto = Instant::now();
+                self.p().elegir(i, false, false);
+                return Some(Accion::Abrir(false));
+            }
+            if resp.clicked() && !ctrl && !mayus {
+                self.p().elegir(i, false, false);
+            }
+            if resp.middle_clicked() && self.p().vista[i].carpeta {
+                let r = self.p().vista[i].ruta.clone();
+                return Some(Accion::EnPestana(r));
+            }
+        }
+        if resp.drag_started_by(PointerButton::Primary)
+            && let Some(x) = desde
+        {
+            match en(x) {
+                Some(i) => self.arrastrar(&ctx, i),
+                None => {
+                    let base = if ctrl || mayus { self.p().elegidas.clone() } else { HashSet::new() };
+                    self.recuadro = Some((x - origen.to_vec2(), base));
+                }
+            }
+        }
+        if let (Some((de, base)), Some(x)) = (self.recuadro.clone(), ahora) {
+            let r = Rect::from_two_pos(de, x - origen.to_vec2());
+            let p = &mut self.pestanas[self.cual];
+            p.elegidas = base;
+            p.elegidas.extend(g.en_recuadro(r).map(|i| p.vista[i].ruta.clone()));
+            // Cerca del borde, la vista sigue al ratón.
+            let sale = (x.y - zona.bottom() + 30.0).max(0.0) - (zona.top() + 80.0 - x.y).max(0.0);
+            if sale != 0.0 {
+                p.poner_desplaz = Some(p.desplaz + sale * 0.25);
+                ctx.request_repaint();
+            }
+            if !ctx.input(|i| i.pointer.primary_down()) {
+                self.recuadro = None;
+            }
+        }
+        let pasos = ctx.input(|i| i.events.iter().map(rueda).sum::<f32>());
+        (pasos != 0.0 && ctrl && resp.contains_pointer()).then(|| Accion::Acercar(pasos.signum() as isize))
+    }
+
+    fn arrastrar(&mut self, ctx: &Context, i: usize) {
+        let Some(a) = &self.arrastre else { return };
+        let p = &self.pestanas[self.cual];
+        let v: Vec<String> = p.que_hay_elegido().iter().map(|e| direccion(&e.ruta)).collect();
+        let lado = self.lado(ctx);
+        let dibujo = self.dibujos.de(&p.vista[i], lado).0.and_then(|d| {
+            let m = crate::miniaturas::caber(d.imagen.resolution(), 112);
+            if m == d.imagen.resolution() { Some((*d.imagen).clone()) } else { crate::imagen::reducir(&d.imagen, m) }
+        });
+        a.empezar(&v, dibujo.as_ref());
+        self.soltar = true;
+        ctx.request_repaint();
+    }
+
+    /// Los píxeles por lado de los dibujos.
+    fn lado(&self, ctx: &Context) -> usize {
+        let tam = if self.ajustes.lista { FILAS[self.ajustes.fila] - 8.0 } else { TAMANOS[self.ajustes.tam] };
+        (tam * ctx.pixels_per_point()).round() as usize
+    }
+
+    fn fondo(&self, ui: &Ui, r: Rect, i: usize, e: &Entrada) {
+        let (tema, p) = (self.vigia.tema, &self.pestanas[self.cual]);
+        let elegida = p.elegidas.contains(&e.ruta);
+        let encima = self.recuadro.is_none() && ui.rect_contains_pointer(r) && self.menu.is_none();
+        if elegida {
+            ui.painter().rect_filled(r, 10.0, tema.acento.gamma_multiply(if encima { 0.26 } else { 0.2 }));
+        } else if encima {
+            ui.painter().rect_filled(r, 10.0, tema.texto.gamma_multiply(0.06));
+        }
+        if p.foco == Some(i) && p.elegidas.len() != 1 {
+            ui.painter().rect_stroke(r, 10.0, Stroke::new(1.0, tema.acento.gamma_multiply(0.6)), StrokeKind::Inside);
+        }
+    }
+
+    fn dibujo(&mut self, ui: &Ui, r: Rect, e: &Entrada) {
+        let lado = self.lado(ui.ctx());
+        let (d, mini) = self.dibujos.de(e, lado);
+        let Some(d) = d else { return };
+        let ppp = ui.ctx().pixels_per_point();
+        // Mientras llega la del tamaño nuevo, la de antes se estira.
+        let m: Vec2 = d.textura.resolution_vec2() * (lado as f32 / d.lado as f32) / ppp;
+        // En píxeles enteros, para que no salga borroso.
+        let min = ((r.center() - m / 2.0).to_vec2() * ppp).round() / ppp;
+        let donde = Rect::from_min_size(min.to_pos2(), m);
+        let color = Color32::WHITE.gamma_multiply(if e.oculta() { 0.55 } else { 1.0 });
+        let redondeo = if mini { CornerRadius::same(if r.width() > 60.0 { 6 } else { 3 }) } else { CornerRadius::ZERO };
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        ui.painter().add(RectShape::filled(donde, redondeo, color).with_texture(d.textura.id(), uv));
+        if e.enlace {
+            let c = donde.right_bottom() - vec2(9.0, 9.0);
+            ui.painter().circle_filled(c, 8.0, self.vigia.tema.barra);
+            let letra = FontId::proportional(11.0);
+            ui.painter().text(c, egui::Align2::CENTER_CENTER, "↗", letra, self.vigia.tema.texto);
+        }
+    }
+
+    fn ficha(&mut self, ui: &Ui, r: Rect, i: usize, e: &Entrada) {
+        let tema = self.vigia.tema;
+        self.fondo(ui, r, i, e);
+        let tam = TAMANOS[self.ajustes.tam];
+        self.dibujo(ui, Rect::from_center_size(pos2(r.center().x, r.top() + 8.0 + tam / 2.0), Vec2::splat(tam)), e);
+        let color = if e.oculta() { tema.tenue } else { tema.texto };
+        let texto = |s: &str, letra: f32, color: Color32, filas: usize| {
+            let mut j = LayoutJob::simple(s.to_owned(), FontId::proportional(letra), color, r.width() - 10.0);
+            j.halign = Align::Center;
+            j.wrap = TextWrapping {
+                max_width: r.width() - 10.0,
+                max_rows: filas,
+                break_anywhere: false,
+                ..Default::default()
+            };
+            ui.painter().layout_job(j)
+        };
+        let nombre = texto(&e.nombre, 13.0, color, if e.dentro.is_empty() { 2 } else { 1 });
+        let y = r.top() + 8.0 + tam + 7.0;
+        if nombre.elided && ui.rect_contains_pointer(r) && self.menu.is_none() && self.recuadro.is_none() {
+            self.ayuda(ui, r, i, &e.nombre);
+        }
+        let baja = nombre.size().y;
+        ui.painter().galley(pos2(r.center().x, y), nombre, color);
+        if !e.dentro.is_empty() {
+            ui.painter().galley(pos2(r.center().x, y + baja + 2.0), texto(&e.dentro, 11.5, tema.tenue, 1), tema.tenue);
+        }
+    }
+
+    fn fila(&mut self, ui: &Ui, r: Rect, i: usize, e: &Entrada) {
+        let tema = self.vigia.tema;
+        self.fondo(ui, r, i, e);
+        let lado = r.height() - 6.0;
+        self.dibujo(ui, Rect::from_center_size(pos2(r.left() + 10.0 + lado / 2.0, r.center().y), Vec2::splat(lado)), e);
+        let col = columnas(r);
+        let texto = |s: String, x0: f32, x1: f32, color: Color32, derecha: bool| {
+            let mut j = LayoutJob::simple_singleline(s, FontId::proportional(13.5), color);
+            j.wrap = TextWrapping::truncate_at_width((x1 - x0).max(10.0));
+            let g = ui.painter().layout_job(j);
+            let x = if derecha { x1 - g.size().x } else { x0 };
+            let ancho = g.size().x;
+            let y = r.center().y - g.size().y / 2.0;
+            let cortado = g.elided;
+            ui.painter().galley(pos2(x, y), g, color);
+            (x + ancho, cortado)
+        };
+        let x = r.left() + 20.0 + lado;
+        let color = if e.oculta() { tema.tenue } else { tema.texto };
+        let (fin, cortado) = texto(e.nombre.clone(), x, col[0], color, false);
+        if !e.dentro.is_empty() && col[0] - fin > 60.0 {
+            texto(e.dentro.clone(), fin + 12.0, col[0], tema.tenue, false);
+        }
+        if cortado && ui.rect_contains_pointer(r) && self.menu.is_none() && self.recuadro.is_none() {
+            self.ayuda(ui, r, i, &e.nombre);
+        }
+        if col[1] > col[0] {
+            texto(descripcion_de(e), col[0] + 14.0, col[1], tema.tenue, false);
+        }
+        if !e.carpeta {
+            texto(peso(e.tam), col[1] + 6.0, col[2], tema.tenue, true);
+        }
+        if col[3] > col[2]
+            && let Some(f) = e.fecha
+        {
+            texto(fecha(f), col[2] + 24.0, col[3], tema.tenue, false);
+        }
+    }
+
+    /// El nombre entero, cuando no cabe.
+    fn ayuda(&self, ui: &Ui, r: Rect, i: usize, nombre: &str) {
+        let id = Id::unique(("nombre", self.pestanas[self.cual].id, i));
+        let resp = ui.interact(r, id, Sense::hover());
+        resp.on_hover_ui_at_pointer(|ui| self.globo(ui, nombre));
+    }
+
+    /// Lo que se dice cuando no hay nada que enseñar.
+    fn nada(&mut self, ui: &Ui, zona: Rect, cabeza: f32) {
+        let tema = self.vigia.tema;
+        let p = &self.pestanas[self.cual];
+        let texto = match (&p.cargando, &p.fallo) {
+            (Some(c), _) if c.elapsed() < Duration::from_millis(400) => {
+                return ui.ctx().request_repaint_after(Duration::from_millis(420));
+            }
+            (Some(_), _) => t("Leyendo…", "Reading…").to_owned(),
+            (_, Some(f)) => f.clone(),
+            _ if !p.vista.is_empty() => return,
+            _ if p.buscando() => t("Buscando…", "Searching…").to_owned(),
+            _ if p.busqueda.as_ref().is_some_and(|b| !b.trim().is_empty()) => {
+                t("No hay nada con ese nombre", "Nothing has that name").to_owned()
+            }
+            _ => t("La carpeta está vacía", "The folder is empty").to_owned(),
+        };
+        let c = pos2(zona.center().x, (zona.top() + cabeza + zona.bottom()) / 2.0);
+        if p.cargando.is_some() {
+            ui.painter().rect_filled(zona, 0.0, tema.panel);
+        }
+        ui.painter().text(c, egui::Align2::CENTER_CENTER, texto, FontId::proportional(16.0), tema.tenue);
+    }
+}
+
+const LADOS: f32 = 10.0;
+/// Un tercer clic tan seguido sobra: que no abra lo que haya salido debajo.
+const TRIPLE: Duration = Duration::from_millis(900);
+
+struct Rejilla {
+    n: usize,
+    columnas: usize,
+    celda: Vec2,
+    /// Lo que se puede pulsar de cada celda: entre dos queda sitio para empezar un recuadro.
+    ficha: Vec2,
+    origen: Pos2,
+}
+
+impl Rejilla {
+    fn celda_de(&self, i: usize) -> Rect {
+        let (f, c) = (i / self.columnas, i % self.columnas);
+        Rect::from_min_size(self.origen + vec2(c as f32 * self.celda.x, f as f32 * self.celda.y), self.celda)
+    }
+
+    fn alto(&self) -> f32 {
+        self.origen.y + self.n.div_ceil(self.columnas) as f32 * self.celda.y
+    }
+
+    fn ficha_de(&self, i: usize) -> Rect {
+        Rect::from_center_size(self.celda_de(i).center(), self.ficha)
+    }
+
+    fn en(&self, x: Pos2) -> Option<usize> {
+        let d = (x - self.origen) / self.celda;
+        if d.x < 0.0 || d.y < 0.0 || d.x >= self.columnas as f32 {
+            return None;
+        }
+        let i = d.y as usize * self.columnas + d.x as usize;
+        (i < self.n && self.ficha_de(i).contains(x)).then_some(i)
+    }
+
+    fn en_recuadro(&self, r: Rect) -> impl Iterator<Item = usize> {
+        let fila = |y: f32| ((y - self.origen.y) / self.celda.y).max(0.0) as usize;
+        let (a, b) = (fila(r.top()) * self.columnas, (fila(r.bottom()) + 1) * self.columnas);
+        (a.min(self.n)..b.min(self.n)).filter(move |i| self.ficha_de(*i).intersects(r))
+    }
+}
+
+/// Dónde acaban el nombre, el tipo, el tamaño y la fecha. Si no cabe algo, mide cero.
+pub fn columnas(r: Rect) -> [f32; 4] {
+    let fin = r.right() - 14.0;
+    let fecha = if r.width() > 440.0 { 178.0 } else { 0.0 };
+    let tipo = if r.width() > 640.0 { 150.0 } else { 0.0 };
+    let tam = fin - fecha;
+    [tam - 86.0 - tipo, tam - 86.0, tam, fin]
+}
+
+fn descripcion_de(e: &Entrada) -> String {
+    if e.carpeta { t("Carpeta", "Folder").into() } else { descripcion(&e.tipo, &e.nombre) }
+}
+
+fn rueda(e: &Event) -> f32 {
+    match e {
+        Event::MouseWheel { delta, .. } => delta.y,
+        _ => 0.0,
+    }
+}
+
+fn repintar(ctx: &Context) -> impl Fn() + Send + 'static {
+    let ctx = ctx.clone();
+    move || ctx.request_repaint()
+}
+
+impl eframe::App for App {
+    fn raw_input_hook(&mut self, _: &Context, i: &mut egui::RawInput) {
+        if std::mem::take(&mut self.soltar) {
+            let (button, modifiers) = (PointerButton::Primary, Modifiers::NONE);
+            i.events.push(Event::PointerButton { pos: pos2(-9.0, -9.0), button, pressed: false, modifiers });
+            i.events.push(Event::PointerGone);
+        }
+    }
+
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        self.vigia.tema.panel.to_normalized_gamma_f32()
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let foco = ctx.input(|i| i.focused);
+        if foco && !self.con_foco {
+            self.vigia.mirar();
+            self.lugares = lugares::lugares();
+        }
+        self.con_foco = foco;
+        self.estilo(&ctx);
+        if self.cambio.swap(false, Relaxed) {
+            let avisar = repintar(&ctx);
+            self.p().pedir(avisar);
+        }
+        while let Ok(a) = self.avisos.1.try_recv() {
+            self.avisar(a);
+        }
+        self.dibujos.empezar(&ctx);
+        let (orden, ocultas) = (self.orden(), self.ajustes.ocultas);
+        self.p().recoger(orden, ocultas);
+        self.teclas(&ctx);
+        let titulo = format!("{} — Filles", self.p().nombre());
+        if titulo != self.titulo {
+            ctx.send_viewport_cmd(ViewportCommand::Title(titulo.clone()));
+            self.titulo = titulo;
+        }
+        let zona = ui.max_rect();
+        ui.painter().rect_filled(zona, 0.0, self.vigia.tema.panel);
+        let (lateral, dentro) = self.repartir(zona);
+        let mut hacer: Vec<Accion> = self.archivos(ui, dentro, self.alto_cabeza()).into_iter().collect();
+        if let Some(r) = lateral {
+            hacer.extend(self.lateral(ui, r));
+        }
+        hacer.extend(self.cabeza(ui, dentro));
+        self.elegido(ui, dentro);
+        self.avisado(ui, dentro);
+        hacer.extend(self.menu(&ctx, zona));
+        hacer.into_iter().for_each(|a| self.hacer(&ctx, a));
+        self.dibujos.acabar();
+    }
+
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.arrastre = None;
+        if self.ajustes != Ajustes::leer() {
+            self.ajustes.guardar();
+        }
+    }
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    fn rejilla() -> Rejilla {
+        Rejilla { n: 10, columnas: 4, celda: vec2(100.0, 120.0), ficha: vec2(92.0, 112.0), origen: pos2(10.0, 60.0) }
+    }
+
+    #[test]
+    fn se_sabe_que_hay_bajo_el_raton() {
+        let g = rejilla();
+        assert_eq!(g.en(pos2(60.0, 100.0)), Some(0));
+        assert_eq!(g.en(pos2(360.0, 200.0)), Some(7));
+        // Entre dos, después del último, encima y a la derecha no hay nada.
+        for x in [pos2(110.0, 100.0), pos2(260.0, 340.0), pos2(60.0, 20.0), pos2(420.0, 100.0)] {
+            assert_eq!(g.en(x), None);
+        }
+        assert_eq!(g.alto(), 60.0 + 3.0 * 120.0);
+    }
+
+    #[test]
+    fn el_recuadro_elige_lo_que_toca() {
+        let g = rejilla();
+        let r = Rect::from_min_max(pos2(150.0, 100.0), pos2(250.0, 200.0));
+        assert_eq!(g.en_recuadro(r).collect::<Vec<_>>(), [1, 2, 5, 6]);
+        assert_eq!(g.en_recuadro(r.translate(vec2(0.0, 900.0))).count(), 0);
+    }
+
+    #[test]
+    fn las_columnas_se_quitan_si_no_caben() {
+        let de = |w: f32| columnas(Rect::from_min_size(pos2(0.0, 0.0), vec2(w, 30.0)));
+        let [nombre, tipo, tam, fecha] = de(900.0);
+        assert!(nombre < tipo && tipo < tam && tam < fecha);
+        let [nombre, tipo, tam, fecha] = de(400.0);
+        assert!(nombre > 200.0 && nombre == tipo && tam == fecha);
+    }
+}
