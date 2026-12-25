@@ -18,7 +18,11 @@ pub fn tiene(tipo: &str) -> bool {
 
 /// La dirección de un archivo, escrita como la escriben GLib y los demás: de ella sale el nombre de la miniatura.
 pub fn direccion(ruta: &Path) -> String {
-    let mut s = String::from("file://");
+    format!("file://{}", cifrar(ruta))
+}
+
+pub fn cifrar(ruta: &Path) -> String {
+    let mut s = String::new();
     for b in ruta.as_os_str().as_bytes() {
         match b {
             b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' => s.push(*b as char),

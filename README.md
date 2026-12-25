@@ -7,8 +7,15 @@ diez mil cosas se mueve igual que una con diez.
     filles ~/Descargas ~/Fondos # cada una en una pestaña
     filles ~/Fondos/ai.jpg      # su carpeta, con ese elegido
 
-De momento mira, busca y abre: **no cambia ningún archivo**. Lo que viene: copiar, mover, renombrar y la papelera, con
-deshacer; después discos, comprimidos y «Abrir con»; y al final la vista rápida con Espacio.
+Copia, mueve, cambia nombres y borra, y todo se deshace con Ctrl+Z. Sus reglas:
+
+- Borrar es mandar a la papelera, la misma de los demás programas. Solo desde ella se borra de verdad, y pregunta antes.
+- Nunca se pisa un archivo sin preguntar, y lo que se reemplaza va a la papelera.
+- Lo que se está copiando tiene un nombre oculto (`.filles-….parte`) hasta que está entero: si se corta, no queda nada
+  que parezca acabado.
+- Al mover entre discos, el original se quita cuando la copia ya está escrita, y solo si no cambió mientras tanto.
+
+Lo que viene: discos, comprimidos, «Abrir con» y propiedades; y al final la vista rápida con Espacio.
 
 | Tecla | Ratón | Qué hace |
 | --- | --- | --- |
@@ -21,7 +28,15 @@ deshacer; después discos, comprimidos y «Abrir con»; y al final la vista ráp
 | Ctrl+1, Ctrl+2 | botón de la vista | lista, cuadrícula |
 | Ctrl++, Ctrl+− | Ctrl+rueda | tamaño de los iconos |
 | flechas, Mayús, Ctrl+A | Ctrl o Mayús+clic, arrastrar un recuadro | elegir |
-| | arrastrar un archivo | llevar una copia a otro programa |
+| Ctrl+C, Ctrl+X, Ctrl+V | clic derecho | copiar, cortar y pegar, también con otros programas |
+| Supr | arrastrar a la papelera | mandar a la papelera |
+| F2 | clic derecho | cambiar el nombre |
+| Ctrl+Mayús+N | clic derecho en el fondo | carpeta nueva |
+| Ctrl+Z, Ctrl+Mayús+Z | «Deshacer» en el aviso | deshacer, rehacer |
+| | arrastrar a una carpeta, a la barra, a la ruta o a una pestaña | mover; a otro disco, copiar |
+| | con Ctrl, con Mayús | copiar siempre, mover siempre |
+| | arrastrar a otro programa | llevar una copia |
+| | arrastrar desde otro programa | traer archivos, o una imagen de una página |
 | Ctrl+Mayús+C | clic derecho | copiar la ruta |
 | Ctrl+H, F9, F5 | ☰ | ocultos, barra lateral, actualizar |
 
@@ -41,7 +56,9 @@ Hace falta [Rust](https://rustup.rs). Para las miniaturas de vídeo y las portad
 - `dibujos.rs`: cuatro hilos que hacen los iconos y las miniaturas de lo que se ve, y nada más.
 - `miniaturas.rs`: las guarda en `~/.cache/thumbnails`, las mismas que usan Nautilus y los demás.
 - `temas.rs`: los iconos del tema del escritorio. `tipos.rs`: qué es cada archivo, según shared-mime-info.
-- `arrastre.rs`: llevar archivos a otro programa en Wayland, que la librería de ventanas no sabe.
+- `tareas.rs`: copiar, mover y borrar, cada cosa en su hilo, apuntando cómo se deshace. `papelera.rs`: la de freedesktop.
+- `ordenes.rs`: qué se hace con lo elegido, lo pegado y lo soltado. `cuadros.rs`: las preguntas, los avisos y el avance.
+- `arrastre.rs`: arrastrar y el portapapeles en Wayland, que la librería de ventanas no sabe.
 - `lugares.rs`: la barra lateral. Las carpetas fijadas son las de `~/.config/gtk-3.0/bookmarks`, las de Nautilus.
 - `app.rs`: la ventana, el teclado y los archivos. `mandos.rs`: lo de alrededor. `cristal.rs`: el desenfoque.
 - `tema.rs`: usa los colores de `~/.cache/osd-theme/colors.json` si existe.

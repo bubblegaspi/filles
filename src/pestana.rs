@@ -39,7 +39,8 @@ pub struct Pestana {
     pub poner_desplaz: Option<f32>,
     /// Hay que mover la vista hasta que se vea el foco.
     pub seguir_foco: bool,
-    al_llegar: Option<PathBuf>,
+    /// Lo que se elige cuando esté leída.
+    al_llegar: Vec<PathBuf>,
     lectura: Option<mpsc::Receiver<(PathBuf, Lectura)>>,
 }
 
@@ -63,7 +64,7 @@ impl Pestana {
             desplaz: 0.0,
             poner_desplaz: Some(0.0),
             seguir_foco: elegida.is_some(),
-            al_llegar: elegida,
+            al_llegar: elegida.into_iter().collect(),
             lectura: None,
         }
     }
@@ -116,10 +117,31 @@ impl Pestana {
         self.fallo = l.as_ref().err().cloned();
         self.todas = l.unwrap_or_default();
         self.arreglar(orden, ocultas);
-        if let Some(r) = self.al_llegar.take() {
-            self.foco = self.vista.iter().position(|e| e.ruta == r);
-            self.ancla = self.foco.unwrap_or(0);
+        let nuevas = std::mem::take(&mut self.al_llegar);
+        let sitios: Vec<_> = (0..self.vista.len()).filter(|i| nuevas.contains(&self.vista[*i].ruta)).collect();
+        if let Some(primera) = sitios.first() {
+            self.foco = Some(*primera);
+            self.ancla = *primera;
+            self.elegidas = sitios.iter().map(|i| self.vista[*i].ruta.clone()).collect();
         }
+    }
+
+    /// Lo que acaba de aparecer queda elegido y a la vista en cuanto se vuelva a leer la carpeta.
+    pub fn senalar(&mut self, v: Vec<PathBuf>) {
+        if !v.is_empty() {
+            self.al_llegar = v;
+            self.seguir_foco = true;
+        }
+    }
+
+    /// Algo cambió: lo hallado en las subcarpetas no se vuelve a buscar, pero lo que ya no está se quita.
+    pub fn cambio(&mut self, vieja: Option<&Path>, nueva: Option<&Path>) {
+        let suya = self.halladas.iter().position(|e| Some(e.ruta.as_path()) == vieja);
+        if let (Some(i), Some(n)) = (suya, nueva) {
+            let dentro = self.halladas[i].dentro.clone();
+            self.halladas[i] = Arc::new(Entrada { dentro, ..Entrada::de(n.to_owned()) });
+        }
+        self.halladas.retain(|e| crate::papelera::hay(&e.ruta));
     }
 
     pub fn elegida(&self, i: usize) -> bool {
@@ -171,7 +193,7 @@ impl Pestana {
         self.halladas.clear();
         self.elegidas = a.foco.iter().cloned().collect();
         self.foco = None;
-        self.al_llegar = a.foco;
+        self.al_llegar = a.foco.into_iter().collect();
         self.poner_desplaz = Some(a.desplaz);
         self.cargando = Some(Instant::now());
     }

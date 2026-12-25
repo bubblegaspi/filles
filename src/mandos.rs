@@ -5,7 +5,8 @@ use crate::app::{Accion, App, columnas};
 use crate::iconos::{Icono, dibujar};
 use crate::idioma::t;
 use crate::leer::Por;
-use crate::lugares::casa;
+use crate::lugares::{casa, papelera};
+use crate::ordenes::en_papelera;
 use crate::texto::peso;
 use eframe::egui::{
     Align2, Area, Color32, Context, CursorIcon, FontId, Frame, Id, Key, Order, Painter, Pos2, Rect, Response, Sense,
@@ -13,7 +14,7 @@ use eframe::egui::{
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const LATERAL: f32 = 204.0;
 const MARGEN: f32 = 8.0;
@@ -24,6 +25,7 @@ const LADO: f32 = 32.0;
 const PESTANAS: f32 = 34.0;
 const TITULOS: f32 = 28.0;
 const REDONDEO: f32 = 12.0;
+const ESPERA: Duration = Duration::from_millis(600);
 /// Con menos, las letras no se leen sobre las miniaturas.
 const TINTE: f32 = 0.74;
 
@@ -69,7 +71,7 @@ impl Linea {
     }
 }
 
-fn recortado(
+pub fn recortado(
     p: &Painter,
     texto: impl Into<String>,
     letra: f32,
@@ -82,7 +84,7 @@ fn recortado(
 }
 
 /// Lo pone a la izquierda de `x`, centrado en `y`.
-fn poner(p: &Painter, g: Arc<eframe::egui::Galley>, x: f32, y: f32) {
+pub fn poner(p: &Painter, g: Arc<eframe::egui::Galley>, x: f32, y: f32) {
     let alto = g.size().y;
     p.galley(pos2(x, y - alto / 2.0), g, Color32::WHITE);
 }
@@ -105,7 +107,7 @@ impl App {
     }
 
     /// El cristal de todo lo que va encima de los archivos.
-    fn caja(&self, r: Rect) -> Shape {
+    pub fn caja(&self, r: Rect) -> Shape {
         let tema = self.vigia.tema;
         self.cristal.caja(r, REDONDEO, tema.barra.gamma_multiply(TINTE), tema.texto.gamma_multiply(0.1), 1.0)
     }
@@ -133,7 +135,7 @@ impl App {
     }
 
     /// Un fondo al pasar por encima, y la mano.
-    fn resaltar(&self, ui: &Ui, resp: &Response, r: Rect) {
+    pub fn resaltar(&self, ui: &Ui, resp: &Response, r: Rect) {
         if resp.hovered() {
             let fuerza = if resp.is_pointer_button_down_on() { 0.16 } else { 0.08 };
             ui.painter().rect_filled(r, 8.0, self.vigia.tema.texto.gamma_multiply(fuerza));
@@ -141,7 +143,7 @@ impl App {
         }
     }
 
-    fn boton(&self, ui: &Ui, r: Rect, icono: Icono, ayuda: &str, vale: bool) -> bool {
+    pub fn boton(&self, ui: &Ui, r: Rect, icono: Icono, ayuda: &str, vale: bool) -> bool {
         let tema = self.vigia.tema;
         let resp = ui.interact(r, ui.scope_id().with(ayuda), if vale { Sense::click() } else { Sense::hover() });
         if vale {
@@ -158,6 +160,7 @@ impl App {
         let p = ui.painter().with_clip_rect(zona);
         p.rect_filled(zona, 0.0, tema.barra);
         ui.interact(zona, ui.scope_id().with("lateral"), Sense::click());
+        self.obras.destinos.push((zona, None));
         let mut hacer = None;
         let mut y = zona.top() + MARGEN + 2.0;
         let aqui = self.p().ruta.clone();
@@ -174,6 +177,7 @@ impl App {
             for l in grupo {
                 let r = Rect::from_min_size(pos2(zona.left() + 8.0, y), vec2(zona.width() - 16.0, 33.0));
                 y += 34.0;
+                self.obras.destinos.push((r, Some(l.ruta.clone())));
                 let resp = ui.interact(r, ui.scope_id().with(&l.ruta), Sense::click());
                 let este = l.ruta == aqui;
                 if este {
@@ -218,6 +222,7 @@ impl App {
         let alto = self.alto_cabeza() - MARGEN;
         let r = Rect::from_min_size(zona.min + Vec2::splat(MARGEN), vec2(zona.width() - 2.0 * MARGEN, alto));
         ui.interact(r, ui.scope_id().with("cabeza"), Sense::click_and_drag());
+        self.obras.destinos.push((r, None));
         ui.painter().add(self.caja(r));
         let y = r.top() + 2.0 + FILA / 2.0;
         let sitio = |x: f32| Rect::from_center_size(pos2(x, y), Vec2::splat(LADO));
@@ -351,6 +356,7 @@ impl App {
         let mut x = r.left() + 5.0;
         for i in desde..trozos.len() {
             let rt = Rect::from_min_size(pos2(x, r.top() + 3.0), vec2(ancho(i), r.height() - 6.0));
+            self.obras.destinos.push((rt, Some(trozos[i].1.clone())));
             let resp = ui.interact(rt, ui.scope_id().with(("trozo", i)), Sense::click());
             self.resaltar(ui, &resp, rt);
             if i == 0 {
@@ -380,11 +386,24 @@ impl App {
         let tema = self.vigia.tema;
         let ancho = (r.width() / self.pestanas.len() as f32).min(230.0);
         let mut hacer = None;
+        let encima = self.obras.encima.map(|e| e.0);
+        let mut espera = None;
         for (i, pes) in self.pestanas.iter().enumerate() {
             let rp = Rect::from_min_size(pos2(r.left() + i as f32 * ancho, r.top()), vec2(ancho, r.height()));
             let rp = rp.shrink2(vec2(2.0, 1.0));
             let resp = ui.interact(rp, ui.scope_id().with(("pestaña", pes.id)), Sense::click());
             let esta = i == self.cual;
+            self.obras.destinos.push((rp, Some(pes.ruta.clone())));
+            // Al pararse sobre otra con algo a cuestas, se abre.
+            if !esta && encima.is_some_and(|x| rp.contains(x)) {
+                let desde = self.espera.filter(|e| e.0 == i).map_or_else(Instant::now, |e| e.1);
+                espera = Some((i, desde));
+                if desde.elapsed() > ESPERA {
+                    hacer = Some(Accion::Pestana(i));
+                } else {
+                    ui.ctx().request_repaint_after(ESPERA);
+                }
+            }
             if esta {
                 ui.painter().rect_filled(rp, 8.0, tema.texto.gamma_multiply(0.12));
             }
@@ -404,6 +423,7 @@ impl App {
                 hacer = Some(Accion::Pestana(i));
             }
         }
+        self.espera = espera;
         hacer
     }
 
@@ -463,21 +483,6 @@ impl App {
         poner(ui.painter(), g, r.left() + 12.0, r.center().y);
     }
 
-    pub fn avisado(&mut self, ui: &mut Ui, zona: Rect) {
-        let Some((texto, hasta)) = &self.aviso else { return };
-        let queda = hasta.saturating_duration_since(Instant::now());
-        if queda.is_zero() {
-            self.aviso = None;
-            return;
-        }
-        ui.ctx().request_repaint_after(queda);
-        let g = recortado(ui.painter(), texto, 13.5, self.vigia.tema.texto, zona.width() - 60.0);
-        let m = g.size() + vec2(28.0, 20.0);
-        let r = Rect::from_min_size(pos2(zona.center().x - m.x / 2.0, zona.bottom() - 52.0 - m.y), m);
-        ui.painter().add(self.caja(r));
-        poner(ui.painter(), g, r.left() + 14.0, r.center().y);
-    }
-
     fn lineas(&mut self, cual: Cual) -> Vec<Linea> {
         use Linea::*;
         if cual == Cual::Opciones {
@@ -496,19 +501,39 @@ impl App {
                 Raya,
                 Boton(t("Archivos ocultos", "Hidden files"), "Ctrl+H", self.ajustes.ocultas, Accion::Ocultas),
                 Boton(t("Barra lateral", "Sidebar"), "F9", self.ajustes.barra, Accion::Barra),
+                Raya,
+                Boton(t("Carpeta nueva", "New folder"), t("Ctrl+Mayús+N", "Ctrl+Shift+N"), false, Accion::Nueva),
+                Boton(t("Deshacer", "Undo"), "Ctrl+Z", false, Accion::Deshacer),
             ];
         }
         let v = self.p().que_hay_elegido();
         let copiar =
             Boton(t("Copiar la ruta", "Copy path"), t("Ctrl+Mayús+C", "Ctrl+Shift+C"), false, Accion::CopiarRuta);
+        let tirada = en_papelera(&self.p().ruta);
+        let pegar = (!tirada && self.arrastre.as_ref().is_some_and(|a| a.hay_que_pegar()))
+            .then(|| Boton(t("Pegar", "Paste"), "Ctrl+V", false, Accion::Pegar));
         if v.is_empty() {
-            return vec![
+            let mut l = vec![];
+            if tirada {
+                l.push(Boton(t("Vaciar la papelera", "Empty the trash"), "", false, Accion::Vaciar));
+            } else {
+                l.push(Boton(
+                    t("Carpeta nueva", "New folder"),
+                    t("Ctrl+Mayús+N", "Ctrl+Shift+N"),
+                    false,
+                    Accion::Nueva,
+                ));
+                l.extend(pegar);
+            }
+            l.extend([
+                Raya,
                 Boton(t("Seleccionar todo", "Select all"), "Ctrl+A", false, Accion::Todas),
                 copiar,
                 Raya,
                 Boton(t("Archivos ocultos", "Hidden files"), "Ctrl+H", self.ajustes.ocultas, Accion::Ocultas),
                 Boton(t("Actualizar", "Reload"), "F5", false, Accion::Recargar),
-            ];
+            ]);
+            return l;
         }
         let mut l = vec![Boton(t("Abrir", "Open"), t("Intro", "Enter"), false, Accion::Abrir(false))];
         if v.iter().any(|e| e.carpeta) {
@@ -524,7 +549,25 @@ impl App {
         {
             l.push(Boton(t("Ir a su carpeta", "Go to its folder"), "", false, Accion::Ir(d.to_owned())));
         }
-        l.extend([Raya, copiar]);
+        let supr = t("Supr", "Del");
+        l.extend([
+            Raya,
+            Boton(t("Cortar", "Cut"), "Ctrl+X", false, Accion::Cortar),
+            Boton(t("Copiar", "Copy"), "Ctrl+C", false, Accion::Copiar),
+        ]);
+        l.extend(pegar);
+        l.extend([copiar, Raya]);
+        if tirada {
+            if self.p().ruta == papelera() {
+                l.push(Boton(t("Devolver a su sitio", "Put back"), "", false, Accion::Restaurar));
+            }
+            l.push(Boton(t("Borrar para siempre", "Delete for good"), supr, false, Accion::Tirar));
+        } else {
+            if v.len() == 1 {
+                l.push(Boton(t("Cambiar el nombre", "Rename"), "F2", false, Accion::Renombrar));
+            }
+            l.push(Boton(t("Mandar a la papelera", "Move to the trash"), supr, false, Accion::Tirar));
+        }
         l
     }
 
@@ -533,7 +576,7 @@ impl App {
         let lineas = self.lineas(cual);
         let tema = self.vigia.tema;
         let medida = vec2(
-            if cual == Cual::Opciones { 226.0 } else { 254.0 },
+            if cual == Cual::Opciones { 246.0 } else { 254.0 },
             12.0 + lineas.iter().map(Linea::alto).sum::<f32>(),
         );
         // El de opciones cuelga de su botón; el otro sale donde está el ratón, siempre entero dentro de la ventana.
@@ -628,7 +671,7 @@ impl App {
     }
 }
 
-fn editor(texto: &mut String, id: Id) -> TextEdit<'_> {
+pub fn editor(texto: &mut String, id: Id) -> TextEdit<'_> {
     TextEdit::singleline(texto)
         .id(id)
         .frame(Frame::NONE)
@@ -642,6 +685,12 @@ fn trozos(ruta: &Path) -> Vec<(String, PathBuf)> {
     let base = if ruta.starts_with(casa()) { casa() } else { "/".into() };
     let mut v = vec![(String::new(), base.clone())];
     let mut r = base.clone();
+    // Dónde está guardada la papelera no le importa a nadie.
+    if ruta.starts_with(papelera()) {
+        r = papelera();
+        v.push((t("Papelera", "Trash").into(), r.clone()));
+    }
+    let base = r.clone();
     for c in ruta.strip_prefix(&base).unwrap_or(ruta).components() {
         r.push(c);
         v.push((c.as_os_str().to_string_lossy().into_owned(), r.clone()));

@@ -1,6 +1,7 @@
 //! Lo que hay en una carpeta, en qué orden se ve, y las búsquedas dentro de ella.
 
 use crate::idioma::t;
+use crate::papelera;
 use crate::texto::{Clave, plano};
 use crate::tipos::tipos;
 use rayon::prelude::*;
@@ -22,7 +23,7 @@ pub struct Entrada {
     pub tam: u64,
     pub fecha: Option<SystemTime>,
     pub clave: Clave,
-    /// En una búsqueda, en qué subcarpeta está. Vacío si está en la misma.
+    /// En una búsqueda, en qué subcarpeta está; en la papelera, dónde estaba. Vacío si está en la misma.
     pub dentro: String,
 }
 
@@ -36,6 +37,12 @@ impl Entrada {
         let tam = m.as_ref().map_or(0, Metadata::len);
         let fecha = m.and_then(|m| m.modified().ok());
         Self { clave: Clave::nueva(&nombre), nombre, ruta, carpeta, enlace, tipo, tam, fecha, dentro }
+    }
+
+    /// Una suelta, de fuera de la carpeta que se ve.
+    pub fn de(ruta: PathBuf) -> Self {
+        let enlace = ruta.is_symlink();
+        Self::nueva(ruta, enlace, String::new())
     }
 
     pub fn oculta(&self) -> bool {
@@ -59,7 +66,26 @@ fn es_texto(ruta: &Path) -> bool {
     leido.is_ok() && !inicio.contains(&0)
 }
 
+/// Lo de todas las papeleras, y dónde estaba cada cosa.
+fn leer_papelera() -> Vec<Arc<Entrada>> {
+    let casa = crate::lugares::casa();
+    let una = |r: PathBuf| {
+        let era = papelera::nota_de(&r).and_then(|n| papelera::original(&n));
+        let dentro = era.as_deref().and_then(Path::parent).map(|d| match d.strip_prefix(&casa) {
+            Ok(resto) if resto.as_os_str().is_empty() => "~".into(),
+            Ok(resto) => format!("~/{}", resto.display()),
+            Err(_) => d.display().to_string(),
+        });
+        let enlace = r.is_symlink();
+        Arc::new(Entrada::nueva(r, enlace, dentro.unwrap_or_default()))
+    };
+    papelera::Papelera::del_usuario().todo().into_par_iter().with_min_len(64).map(una).collect()
+}
+
 pub fn leer(carpeta: &Path) -> Result<Vec<Arc<Entrada>>, String> {
+    if carpeta == crate::lugares::papelera() {
+        return Ok(leer_papelera());
+    }
     let entradas = std::fs::read_dir(carpeta).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => t("Esta carpeta ya no está.", "This folder is gone.").to_owned(),
         std::io::ErrorKind::PermissionDenied => {

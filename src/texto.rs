@@ -75,6 +75,13 @@ fn local(cuando: SystemTime) -> libc::tm {
     }
 }
 
+/// Como la escribe la papelera: 2026-12-25T18:30:05.
+pub fn ahora_iso() -> String {
+    let d = local(SystemTime::now());
+    let (y, m, dia) = (d.tm_year + 1900, d.tm_mon + 1, d.tm_mday);
+    format!("{y:04}-{m:02}-{dia:02}T{:02}:{:02}:{:02}", d.tm_hour, d.tm_min, d.tm_sec)
+}
+
 pub fn fecha(cuando: SystemTime) -> String {
     escribir_fecha(&local(cuando), &local(SystemTime::now()))
 }
