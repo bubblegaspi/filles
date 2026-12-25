@@ -113,6 +113,8 @@ pub struct App {
     pub que_elegido: String,
     ecos: Ecos,
     pub vistazo: Option<Vistazo>,
+    /// Dónde se está viendo el archivo en el que están las flechas, si se ve.
+    pub sitio_foco: Option<Rect>,
     /// Se empezó un arrastre: hay que decirle a egui que el botón ya no está pulsado.
     soltar: bool,
     /// Lo que se pega en un campo, para dárselo a egui.
@@ -266,6 +268,7 @@ impl App {
             que_elegido: String::new(),
             ecos: Ecos::default(),
             vistazo: Some(Vistazo::nuevo(cc.get_proc_address.clone())),
+            sitio_foco: None,
             soltar: false,
             texto_pegado: None,
             recuadro: None,
@@ -466,9 +469,9 @@ impl App {
                     p.elegir(p.foco.unwrap_or(0).min(p.vista.len() - 1), false, false);
                     p.seguir_foco = true;
                 }
-                let (hay, ahora) = (!p.elegidas.is_empty(), ctx.input(|i| i.time));
+                let hay = !p.elegidas.is_empty();
                 if let Some(v) = &mut self.vistazo {
-                    v.abrir(hay && !v.abierto(), ahora);
+                    v.abrir(hay && !v.abierto());
                 }
                 self.menu = None;
             }
@@ -765,6 +768,7 @@ impl App {
         let cual = (p.id, p.vez, self.ajustes.lista);
         hijo.set_opacity(aparecer(&ctx, Id::unique("archivos").with(cual)));
         self.obras.destinos.push((zona, Some(self.pestanas[self.cual].ruta.clone())));
+        self.sitio_foco = None;
         let salida = area.show_viewport(&mut hijo, |ui, _| {
             ui.set_min_size(vec2(zona.width(), total));
             let origen = ui.min_rect().min;
@@ -783,7 +787,11 @@ impl App {
                     // En la lista, debajo del nombre y no en medio de la fila.
                     *junto = Some(if self.ajustes.lista { r.with_max_x(r.right().min(r.left() + 420.0)) } else { r });
                 }
-                if self.ajustes.lista { self.fila(ui, r, i, &e) } else { self.ficha(ui, r, i, &e) }
+                let donde = if self.ajustes.lista { self.fila(ui, r, i, &e) } else { self.ficha(ui, r, i, &e) };
+                let a_la_vista = zona.with_min_y(zona.top() + cabeza).contains(donde.center());
+                if a_la_vista && self.pestanas[self.cual].foco == Some(i) {
+                    self.sitio_foco = Some(donde);
+                }
             }
             if let Some((de, _)) = &self.recuadro
                 && let Some(a) = ctx.pointer_latest_pos()
@@ -970,7 +978,8 @@ impl App {
         donde
     }
 
-    fn ficha(&mut self, ui: &Ui, r: Rect, i: usize, e: &Entrada) {
+    /// Devuelve dónde quedó su dibujo.
+    fn ficha(&mut self, ui: &Ui, r: Rect, i: usize, e: &Entrada) -> Rect {
         let tema = self.vigia.tema;
         let tam = TAMANOS[self.ajustes.tam];
         let (elegida, encima) = self.estado(ui, r, e);
@@ -1014,9 +1023,10 @@ impl App {
         if !e.dentro.is_empty() {
             ui.painter().galley(pos2(r.center().x, y + baja + 4.0), texto(&e.dentro, 11.5, tema.tenue, 1), tema.tenue);
         }
+        donde
     }
 
-    fn fila(&mut self, ui: &Ui, r: Rect, i: usize, e: &Entrada) {
+    fn fila(&mut self, ui: &Ui, r: Rect, i: usize, e: &Entrada) -> Rect {
         let tema = self.vigia.tema;
         let (elegida, encima) = self.estado(ui, r, e);
         if elegida > 0.0 || encima > 0.0 {
@@ -1031,7 +1041,8 @@ impl App {
             ui.painter().rect_stroke(r, 8.0, Stroke::new(1.0, tema.acento.gamma_multiply(0.6)), StrokeKind::Inside);
         }
         let lado = r.height() - 6.0;
-        self.dibujo(ui, Rect::from_center_size(pos2(r.left() + 10.0 + lado / 2.0, r.center().y), Vec2::splat(lado)), e);
+        let sitio = Rect::from_center_size(pos2(r.left() + 10.0 + lado / 2.0, r.center().y), Vec2::splat(lado));
+        let donde = self.dibujo(ui, sitio, e);
         let col = columnas(r);
         let texto = |s: String, x0: f32, x1: f32, color: Color32, derecha: bool| {
             let mut j = LayoutJob::simple_singleline(s, FontId::proportional(13.5), color);
@@ -1064,6 +1075,7 @@ impl App {
         {
             texto(fecha(f), col[2] + 24.0, col[3], tema.tenue, false);
         }
+        donde
     }
 
     /// El nombre entero, cuando no cabe.

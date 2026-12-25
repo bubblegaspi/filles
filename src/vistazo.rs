@@ -1,7 +1,7 @@
 //! La vista rápida: Espacio enseña en grande lo elegido, sin abrir ningún programa, y las flechas pasan a lo siguiente.
 //! Lo que se ve se lee en otros hilos; mientras llega está la miniatura.
 
-use crate::animar::{aparecer, suave};
+use crate::animar::suave;
 use crate::app::{Accion, App};
 use crate::dibujos::Que;
 use crate::iconos::{Icono, dibujar};
@@ -15,9 +15,9 @@ use crate::video::{self, Buscar, Video};
 use crate::vista::{Vista, a_escala};
 use crate::{comprimidos, miniaturas};
 use eframe::egui::{
-    Area, Color32, ColorImage, Context, CornerRadius, CursorIcon, FontId, Id, Mesh, Order, Pos2, Rect, ScrollArea,
-    Sense, Shape, Stroke, TextureHandle, TextureId, TextureOptions, Ui, UiBuilder, Vec2, epaint::RectShape, pos2,
-    text::LayoutJob, vec2,
+    Area, Color32, ColorImage, Context, CornerRadius, CursorIcon, FontId, Id, LayerId, Mesh, Order, Pos2, Rect,
+    ScrollArea, Sense, Shape, Stroke, TextureHandle, TextureId, TextureOptions, Ui, UiBuilder, Vec2,
+    emath::TSTransform, emath::easing::cubic_out, epaint::RectShape, pos2, text::LayoutJob, vec2,
 };
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -38,6 +38,9 @@ const TEXTO: u64 = 96 << 10;
 pub const FILAS: usize = 1000;
 /// Lo que mide de alto la primera página de un PDF, en píxeles.
 const PAGINA: usize = 1800;
+/// Lo que tarda en crecer desde el archivo, y en volver a él.
+const CRECER: f32 = 0.2;
+const VOLVER: f32 = 0.15;
 
 pub enum Leido {
     Foto {
@@ -188,7 +191,10 @@ struct Animacion {
 
 pub struct Vistazo {
     abierto: bool,
-    cerrando: Option<f64>,
+    /// Cuánto ha crecido, de 0 a 1. Si se cierra a medias, vuelve desde donde iba.
+    paso: f32,
+    /// El último sitio que se le conoció al archivo, y si sigue a la vista.
+    origen: Option<Rect>,
     /// Cambia cada vez que se abre: así el tamaño no viene del de la vez anterior.
     vez: u64,
     e: Option<Arc<Entrada>>,
@@ -214,7 +220,8 @@ impl Vistazo {
     pub fn nuevo(buscar: Option<Buscar>) -> Self {
         Self {
             abierto: false,
-            cerrando: None,
+            paso: 0.0,
+            origen: None,
             vez: 0,
             e: None,
             vecinos: vec![],
@@ -234,13 +241,12 @@ impl Vistazo {
         self.abierto
     }
 
-    pub fn abrir(&mut self, si: bool, ahora: f64) {
+    pub fn abrir(&mut self, si: bool) {
         if si == self.abierto {
             return;
         }
         self.abierto = si;
-        self.cerrando = (!si).then_some(ahora);
-        if si {
+        if si && self.paso == 0.0 {
             self.vez += 1;
             self.e = None;
         }
@@ -268,7 +274,7 @@ impl Vistazo {
     }
 
     fn olvidar(&mut self) {
-        (self.cerrando, self.e, self.animacion) = (None, None, None);
+        (self.paso, self.e, self.animacion) = (0.0, None, None);
         self.texturas.clear();
         (self.vecinos, self.pedido) = (vec![], vec![]);
         if let Some(l) = &self.lector {
@@ -343,6 +349,22 @@ pub fn reloj(segundos: f64) -> String {
     }
 }
 
+/// De lo que mide el archivo en la carpeta a lo que mide el panel: lo de dentro cae justo encima de su miniatura. Si el
+/// archivo no se ve, solo se acerca un poco.
+fn crecer(panel: Rect, origen: Option<Rect>, va: f32) -> TSTransform {
+    if va >= 1.0 {
+        return TSTransform::IDENTITY;
+    }
+    let dentro = Rect::from_min_max(panel.min + vec2(HUECO, CABEZA), panel.max - Vec2::splat(HUECO));
+    let (escala, de) = match origen {
+        Some(o) => ((o.width() / dentro.width()).max(o.height() / dentro.height()).min(1.0), o.center()),
+        None => (0.94, dentro.center()),
+    };
+    let escala = escala + (1.0 - escala) * va;
+    let centro = de + (dentro.center() - de) * va;
+    TSTransform::new(centro.to_vec2() - dentro.center().to_vec2() * escala, escala)
+}
+
 fn todo() -> Rect {
     Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0))
 }
@@ -357,8 +379,6 @@ impl App {
     }
 
     fn ver_vistazo(&mut self, ctx: &Context, frame: &mut eframe::Frame, zona: Rect, v: &mut Vistazo) -> Option<Accion> {
-        let ahora = ctx.input(|i| i.time);
-        let mut ver = 1.0;
         if v.abierto {
             let p = self.p();
             let i = p.foco.filter(|i| *i < p.vista.len() && !p.elegidas.is_empty());
@@ -368,16 +388,29 @@ impl App {
                     let vecinos = vecinos.iter().filter_map(|i| p.vista.get(*i).cloned()).collect();
                     v.seguir(ctx, e, vecinos);
                 }
-                None => v.abrir(false, ahora),
+                // Se fue a otra carpeta: ya no hay a dónde volver.
+                None => {
+                    v.origen = None;
+                    v.abrir(false);
+                }
             }
         }
-        if let Some(desde) = v.cerrando {
-            ver = 1.0 - (ahora - desde) as f32 / 0.12;
-            if ver <= 0.0 {
+        let capa = LayerId::new(Order::Middle, Id::unique("vistazo"));
+        let paso = ctx.input(|i| i.stable_dt.min(0.034));
+        v.paso = if v.abierto { v.paso + paso / CRECER } else { v.paso - paso / VOLVER }.clamp(0.0, 1.0);
+        if v.paso == 0.0 {
+            if v.e.is_some() {
                 v.olvidar();
-                return None;
+                ctx.set_transform_layer(capa, TSTransform::IDENTITY);
             }
+            return None;
+        }
+        if v.paso < 1.0 {
             ctx.request_repaint();
+        }
+        // Al cerrarse, lo de detrás puede haber cambiado: vuelve a donde estaba.
+        if v.abierto {
+            v.origen = self.sitio_foco;
         }
         let e = v.e.clone()?;
         let ppp = ctx.pixels_per_point();
@@ -427,7 +460,8 @@ impl App {
             pos2(hacia("x0", destino.left()), hacia("y0", destino.top())),
             pos2(hacia("x1", destino.right()), hacia("y1", destino.bottom())),
         );
-        let ver = ver * aparecer(ctx, id);
+        let (va, ver) = (cubic_out(v.paso), (v.paso * 2.5).min(1.0));
+        ctx.set_transform_layer(capa, crecer(panel, v.origen, va));
         // Reducida con calma en otro hilo: a su medida justa se ve mejor que estirada por la tarjeta gráfica.
         let mut justa = None;
         if let (Some(m), Some(Leido::Foto { animada: false, .. })) = (pixeles, leido.as_deref()) {
@@ -442,7 +476,9 @@ impl App {
         let tema = self.vigia.tema;
         let mut hacer = None;
         let mut cerrar = false;
-        let area = Area::new(Id::unique("vistazo")).order(Order::Middle).fixed_pos(panel.min).constrain(false);
+        // Lo de detrás se apaga un poco, pero se sigue viendo qué hay elegido.
+        ctx.layer_painter(LayerId::background()).rect_filled(zona, 0.0, Color32::from_black_alpha((90.0 * va) as u8));
+        let area = Area::new(capa.id).order(capa.order).fixed_pos(panel.min).constrain(false);
         area.fade_in(false).show(ctx, |ui| {
             ui.set_opacity(ver);
             ui.allocate_exact_size(panel.size(), Sense::click_and_drag());
@@ -509,11 +545,8 @@ impl App {
                 }
             }
         });
-        if cerrar {
-            v.abrir(false, ahora);
-        }
-        if hacer.is_some() {
-            v.abrir(false, ahora);
+        if cerrar || hacer.is_some() {
+            v.abrir(false);
         }
         hacer
     }
@@ -788,6 +821,19 @@ mod pruebas {
         rustix::fs::mknodat(rustix::fs::CWD, d.join("tubo.txt"), rustix::fs::FileType::Fifo, 0o600.into(), 0).unwrap();
         assert!(matches!(ver("tubo.txt"), Leido::Nada));
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn crece_desde_la_miniatura() {
+        let panel = Rect::from_min_size(pos2(100.0, 50.0), vec2(816.0, 552.0));
+        let dentro = Rect::from_min_size(pos2(108.0, 94.0), vec2(800.0, 500.0));
+        let mini = Rect::from_min_size(pos2(300.0, 400.0), vec2(80.0, 50.0));
+        let al_salir = crecer(panel, Some(mini), 0.0) * dentro;
+        assert!((al_salir.min - mini.min).length() < 0.01 && (al_salir.max - mini.max).length() < 0.01);
+        assert_eq!(crecer(panel, Some(mini), 1.0), TSTransform::IDENTITY);
+        let medio = crecer(panel, Some(mini), 0.5) * dentro;
+        assert!(medio.width() > 80.0 && medio.width() < 800.0);
+        assert!((crecer(panel, None, 0.0) * dentro.center() - dentro.center()).length() < 0.01);
     }
 
     #[test]
