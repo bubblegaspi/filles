@@ -75,6 +75,72 @@ fn local(cuando: SystemTime) -> libc::tm {
     }
 }
 
+/// En qué parte de la lista va un archivo cuando está ordenada por fechas.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Epoca {
+    /// Un reloj mal puesto, o un archivo traído de otro sitio.
+    Futuro,
+    Hoy,
+    Ayer,
+    Semana,
+    Mes,
+    EsteAno,
+    Ano(i32),
+    Ninguna,
+}
+
+/// Cuándo empieza cada una, vistas desde hoy.
+pub struct Epocas(Vec<(i64, Epoca)>);
+
+impl Epocas {
+    pub fn ahora() -> Self {
+        Self::desde(local(SystemTime::now()))
+    }
+
+    fn desde(hoy: libc::tm) -> Self {
+        // `mktime` arregla solo los días que se salen del mes, y los cambios de hora.
+        let empieza = |mes: i32, dia: i32| {
+            let mut d = hoy;
+            (d.tm_hour, d.tm_min, d.tm_sec, d.tm_isdst) = (0, 0, 0, -1);
+            (d.tm_mon, d.tm_mday) = (mes, dia);
+            // SAFETY: recibe un `tm` entero y solo escribe en él.
+            unsafe { libc::mktime(&mut d) as i64 }
+        };
+        let (mes, dia) = (hoy.tm_mon, hoy.tm_mday);
+        Self(vec![
+            (empieza(mes, dia + 1), Epoca::Futuro),
+            (empieza(mes, dia), Epoca::Hoy),
+            (empieza(mes, dia - 1), Epoca::Ayer),
+            // Las semanas empiezan en lunes.
+            (empieza(mes, dia - (hoy.tm_wday + 6) % 7), Epoca::Semana),
+            (empieza(mes, 1), Epoca::Mes),
+            (empieza(0, 1), Epoca::EsteAno),
+        ])
+    }
+
+    pub fn de(&self, cuando: Option<SystemTime>) -> Epoca {
+        let Some(c) = cuando else { return Epoca::Ninguna };
+        let s = c.duration_since(UNIX_EPOCH).map_or_else(|e| -(e.duration().as_secs() as i64), |d| d.as_secs() as i64);
+        let suya = self.0.iter().find(|x| s >= x.0);
+        suya.map_or_else(|| Epoca::Ano(local(c).tm_year + 1900), |x| x.1)
+    }
+}
+
+impl Epoca {
+    pub fn nombre(self) -> String {
+        match self {
+            Self::Futuro => t("Más adelante", "Later").into(),
+            Self::Hoy => t("Hoy", "Today").into(),
+            Self::Ayer => t("Ayer", "Yesterday").into(),
+            Self::Semana => t("Esta semana", "This week").into(),
+            Self::Mes => t("Este mes", "This month").into(),
+            Self::EsteAno => t("Este año", "This year").into(),
+            Self::Ano(a) => a.to_string(),
+            Self::Ninguna => t("Sin fecha", "No date").into(),
+        }
+    }
+}
+
 /// Como la escribe la papelera: 2026-12-25T18:30:05.
 pub fn ahora_iso() -> String {
     let d = local(SystemTime::now());
@@ -140,6 +206,32 @@ mod pruebas {
         assert_eq!(peso(1500).replace(',', "."), "1.5 kB");
         assert_eq!(peso(123_456_789), "123 MB");
         assert_eq!(peso(999_999).replace(',', "."), "1.0 MB");
+    }
+
+    #[test]
+    fn cada_fecha_va_en_su_epoca() {
+        // Un viernes 25 de diciembre de 2026, a mediodía.
+        let mut hoy = local(SystemTime::now());
+        (hoy.tm_year, hoy.tm_mon, hoy.tm_mday, hoy.tm_hour, hoy.tm_isdst) = (126, 11, 25, 12, -1);
+        let s = |ano: i32, mes: i32, dia: i32, hora: i32| {
+            let mut d = hoy;
+            (d.tm_year, d.tm_mon, d.tm_mday, d.tm_hour, d.tm_min, d.tm_sec) = (ano - 1900, mes - 1, dia, hora, 0, 0);
+            // SAFETY: recibe un `tm` entero y solo escribe en él.
+            let s = unsafe { libc::mktime(&mut d) };
+            (d, UNIX_EPOCH + std::time::Duration::from_secs(s as u64))
+        };
+        let e = Epocas::desde(s(2026, 12, 25, 12).0);
+        let de = |a, m, d, h| e.de(Some(s(a, m, d, h).1));
+        assert_eq!([de(2026, 12, 25, 0), de(2026, 12, 25, 23)], [Epoca::Hoy; 2]);
+        assert_eq!([de(2026, 12, 24, 0), de(2026, 12, 24, 23)], [Epoca::Ayer; 2]);
+        assert_eq!([de(2026, 12, 21, 0), de(2026, 12, 23, 9)], [Epoca::Semana; 2]);
+        assert_eq!([de(2026, 12, 1, 0), de(2026, 12, 20, 23)], [Epoca::Mes; 2]);
+        assert_eq!([de(2026, 1, 1, 0), de(2026, 11, 30, 23)], [Epoca::EsteAno; 2]);
+        assert_eq!((de(2025, 12, 31, 23), de(2026, 12, 26, 0)), (Epoca::Ano(2025), Epoca::Futuro));
+        assert_eq!(e.de(None), Epoca::Ninguna);
+        // A principio de año, ayer fue el año pasado.
+        let e = Epocas::desde(s(2027, 1, 1, 12).0);
+        assert_eq!(e.de(Some(s(2026, 12, 31, 5).1)), Epoca::Ayer);
     }
 
     #[test]

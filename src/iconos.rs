@@ -27,9 +27,12 @@ pub enum Icono {
     Pausa,
     Volumen,
     Mudo,
+    Papelera,
+    Cuidado,
 }
 
 const LADO: f32 = 20.0;
+const GROSOR: f32 = 1.6;
 
 impl Icono {
     /// Las líneas, y lo que va relleno.
@@ -59,6 +62,10 @@ impl Icono {
                 ("M3.5 8H6L9.5 5V15L6 12H3.5ZM12.3 7.7a3.3 3.3 0 0 1 0 4.6M14.6 5.6a6.2 6.2 0 0 1 0 8.8", "")
             }
             Self::Mudo => ("M3.5 8H6L9.5 5V15L6 12H3.5ZM12.5 8 16.5 12M16.5 8 12.5 12", ""),
+            Self::Papelera => {
+                ("M4 5.5H16M8 5.5V3.5H12V5.5M5.5 5.5 6.3 16.5H13.7L14.5 5.5M8.5 8.5V13.5M11.5 8.5V13.5", "")
+            }
+            Self::Cuidado => ("M10 3.5 17 16H3ZM10 8V11.5", "M9.2 13.6a.8 .8 0 1 0 1.6 0a.8 .8 0 1 0-1.6 0Z"),
             Self::Expulsar => ("M5 11.5 10 5.5 15 11.5ZM5 15H15", ""),
             Self::Disco => (
                 "M5 5H15a2 2 0 0 1 2 2V13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM3 11H17",
@@ -67,11 +74,11 @@ impl Icono {
         }
     }
 
-    fn imagen(self, lado: u32) -> Option<ColorImage> {
+    fn imagen(self, lado: u32, grosor: f32) -> Option<ColorImage> {
         let (lineas, relleno) = self.trazos();
         let svg = format!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {LADO} {LADO}"><path d="{lineas}" fill="none"
-            stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="{relleno}"
+            stroke="#fff" stroke-width="{grosor}" stroke-linecap="round" stroke-linejoin="round"/><path d="{relleno}"
             fill="#fff"/></svg>"##
         );
         let svg = usvg::Tree::from_str(&svg, &usvg::Options::default(), &usvg::Resolvers::default()).ok()?;
@@ -85,14 +92,19 @@ impl Icono {
 type Hechos = HashMap<(Icono, u32), TextureHandle>;
 
 pub fn dibujar(p: &Painter, icono: Icono, centro: Pos2, color: Color32) {
+    dibujar_a(p, icono, centro, LADO, color);
+}
+
+/// A otro tamaño. Las líneas engordan mucho menos que el dibujo.
+pub fn dibujar_a(p: &Painter, icono: Icono, centro: Pos2, mide: f32, color: Color32) {
     let (ctx, id) = (p.ctx(), Id::unique("iconos"));
     let ppp = ctx.pixels_per_point();
-    let lado = (LADO * ppp).round() as u32;
+    let lado = (mide * ppp).round() as u32;
     let hecho = ctx.data(|d| d.get_temp::<std::sync::Arc<Hechos>>(id)).unwrap_or_default();
     let t = match hecho.get(&(icono, lado)) {
         Some(t) => t.clone(),
         None => {
-            let Some(i) = icono.imagen(lado) else { return };
+            let Some(i) = icono.imagen(lado, GROSOR * (LADO / mide).powf(0.7)) else { return };
             let t = ctx.load_texture("icono", i, TextureOptions::LINEAR);
             let mut nuevos = (*hecho).clone();
             nuevos.insert((icono, lado), t.clone());
@@ -101,7 +113,7 @@ pub fn dibujar(p: &Painter, icono: Icono, centro: Pos2, color: Color32) {
         }
     };
     // En píxeles enteros, para que no salga borroso.
-    let min = ((centro - Vec2::splat(LADO / 2.0)).to_vec2() * ppp).round() / ppp;
+    let min = ((centro - Vec2::splat(mide / 2.0)).to_vec2() * ppp).round() / ppp;
     let r = Rect::from_min_size(min.to_pos2(), Vec2::splat(lado as f32 / ppp));
     p.image(t.id(), r, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), color);
 }
@@ -115,9 +127,9 @@ mod pruebas {
         use Icono::*;
         for i in [
             Atras, Adelante, Arriba, Abajo, Buscar, Lista, Cuadricula, Menu, Mas, Cerrar, Hecho, Casa, Carpeta, Disco,
-            Expulsar, Abrir, Seguir, Pausa, Volumen, Mudo,
+            Expulsar, Abrir, Seguir, Pausa, Volumen, Mudo, Papelera, Cuidado,
         ] {
-            let m = i.imagen(40).unwrap();
+            let m = i.imagen(40, GROSOR).unwrap();
             let hay = |x: usize, y: usize| m[(x, y)].a() > 0;
             assert!((0..1600).filter(|n| hay(n % 40, n / 40)).count() > 60, "{i:?}");
             assert!((0..40).all(|n| !hay(n, 0) && !hay(0, n) && !hay(n, 39) && !hay(39, n)), "{i:?}");

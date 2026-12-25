@@ -2,6 +2,7 @@ mod ajustes;
 mod animar;
 mod app;
 mod arrastre;
+mod asomar;
 mod comprimidos;
 mod cristal;
 mod cuadros;

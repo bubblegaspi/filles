@@ -8,14 +8,15 @@ use crate::cristal::Cristal;
 use crate::cuadros::{Cuadro, Que};
 use crate::dibujos::{Dibujo, Dibujos};
 use crate::discos::{self, Disco};
+use crate::iconos::{Icono, dibujar_a};
 use crate::idioma::{espanol, t};
 use crate::leer::{Entrada, Orden, Por};
 use crate::lugares::{self, Lugar};
-use crate::mandos::Menu;
+use crate::mandos::{Menu, poner, recortado};
 use crate::marcas;
 use crate::mirar::Mirador;
 use crate::ordenes::{Obras, entre_comillas};
-use crate::pestana::Pestana;
+use crate::pestana::{Grupo, Pestana};
 use crate::programas::Programa;
 use crate::tema::{self, Vigia};
 use crate::texto::{fecha, peso};
@@ -722,7 +723,8 @@ impl App {
             let celda = vec2(util / c as f32, alto);
             (c, celda, vec2((justo + 4.0).min(celda.x - 8.0), alto - 8.0))
         };
-        Rejilla { n, columnas, celda, ficha, origen: pos2(LADOS, arriba) }
+        let grupos = if self.ajustes.lista { self.pestanas[self.cual].grupos.clone() } else { Arc::default() };
+        Rejilla { n, columnas, celda, ficha, origen: pos2(LADOS, arriba), grupos }
     }
 
     /// Los archivos. `cabeza` es lo que tapa la cabecera.
@@ -738,7 +740,11 @@ impl App {
             && std::mem::take(&mut p.seguir_foco)
             && let Some(f) = p.foco
         {
-            let r = g.celda_de(f);
+            let mut r = g.celda_de(f);
+            // Con el primero de un grupo, que se vea también su nombre.
+            if g.grupos.iter().any(|x| x.0 == f) {
+                r.min.y -= GRUPO;
+            }
             let en = p.poner_desplaz.unwrap_or(p.desplaz);
             let abajo = r.bottom() + 8.0 - zona.height();
             let a = if abajo - r.top() > -cabeza {
@@ -773,8 +779,7 @@ impl App {
             ui.set_min_size(vec2(zona.width(), total));
             let origen = ui.min_rect().min;
             let hacer = self.raton(ui, zona, origen, &g);
-            let a = ((zona.top() - origen.y - g.origen.y) / g.celda.y).floor().max(0.0) as usize;
-            let b = ((zona.bottom() - origen.y - g.origen.y) / g.celda.y).ceil().max(0.0) as usize;
+            let (a, b) = (g.linea(zona.top() - origen.y).0, g.linea(zona.bottom() - origen.y).0 + 1);
             for i in (a * g.columnas).min(g.n)..(b * g.columnas).min(g.n) {
                 let r = g.ficha_de(i).translate(origen.to_vec2());
                 let e = self.pestanas[self.cual].vista[i].clone();
@@ -792,6 +797,10 @@ impl App {
                 if a_la_vista && self.pestanas[self.cual].foco == Some(i) {
                     self.sitio_foco = Some(donde);
                 }
+            }
+            for (n, (_, nombre)) in g.grupos.iter().enumerate() {
+                let r = Rect::from_min_size(pos2(LADOS, g.arriba_de(n)), vec2(g.celda.x, GRUPO));
+                self.nombre_de_grupo(ui, r.translate(origen.to_vec2()), nombre);
             }
             if let Some((de, _)) = &self.recuadro
                 && let Some(a) = ctx.pointer_latest_pos()
@@ -820,6 +829,18 @@ impl App {
         }
         self.nada(ui, zona, cabeza);
         salida.inner
+    }
+
+    fn nombre_de_grupo(&self, ui: &Ui, r: Rect, nombre: &str) {
+        if !ui.is_rect_visible(r) {
+            return;
+        }
+        let (tema, y) = (self.vigia.tema, r.bottom() - 13.0);
+        let g = recortado(ui.painter(), nombre, 12.5, mezcla(tema.tenue, tema.texto, 0.4), r.width() / 2.0);
+        let x = r.left() + 12.0;
+        let raya = x + g.size().x + 12.0..=r.right() - 12.0;
+        poner(ui.painter(), g, x, y);
+        ui.painter().hline(raya, y, Stroke::new(1.0, tema.texto.gamma_multiply(0.09)));
     }
 
     /// Lo que cambie qué se ve se devuelve, para hacerlo después de dibujar: `g` es de lo que hay ahora.
@@ -945,7 +966,11 @@ impl App {
     fn dibujo(&mut self, ui: &Ui, r: Rect, e: &Entrada) -> Rect {
         let lado = self.lado(ui.ctx());
         let (d, mini) = self.dibujos.de(e, lado);
-        let Some(d) = d else { return r };
+        // Muy pequeñas no se distinguirían.
+        let asoma = e.carpeta && !self.ajustes.lista && r.width() >= 64.0;
+        let con_fotos = if asoma { self.dibujos.con_fotos(e, lado) } else { None };
+        let sobre_icono = mini || con_fotos.is_some();
+        let Some(d) = con_fotos.or(d) else { return r };
         let ppp = ui.ctx().pixels_per_point();
         let sitio = |d: &Dibujo| {
             // Mientras llega la del tamaño nuevo, la de antes se estira.
@@ -959,13 +984,15 @@ impl App {
         let ver = llegado(ui.ctx(), d.desde);
         let fuerza = if e.oculta() || self.obras.cortadas.contains(&e.ruta) { 0.5 } else { 1.0 };
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        // El icono se va mientras llega lo suyo; al principio poco, para que no se transparente todo a la vez.
+        if sobre_icono
+            && ver < 1.0
+            && let Some(i) = self.dibujos.icono(e, lado)
+        {
+            let color = Color32::WHITE.gamma_multiply(fuerza * (1.0 - ver.powi(3)));
+            p.image(i.textura.id(), sitio(&i), uv, color);
+        }
         if mini {
-            // El icono se va mientras llega la miniatura.
-            if ver < 1.0
-                && let Some(i) = self.dibujos.icono(e, lado)
-            {
-                p.image(i.textura.id(), sitio(&i), uv, Color32::WHITE.gamma_multiply(fuerza * (1.0 - ver)));
-            }
             marcas::miniatura(p, donde, e, &d, &self.vigia.tema, fuerza * ver);
         } else {
             p.image(d.textura.id(), donde, uv, Color32::WHITE.gamma_multiply(fuerza * ver));
@@ -1089,29 +1116,56 @@ impl App {
     fn nada(&mut self, ui: &Ui, zona: Rect, cabeza: f32) {
         let tema = self.vigia.tema;
         let p = &self.pestanas[self.cual];
-        let texto = match (&p.cargando, &p.fallo) {
+        let vacia = Icono::Carpeta;
+        let (icono, texto, ademas) = match (&p.cargando, &p.fallo) {
             (Some(c), _) if c.elapsed() < Duration::from_millis(400) => {
                 return ui.ctx().request_repaint_after(Duration::from_millis(420));
             }
-            (Some(_), _) => t("Leyendo…", "Reading…").to_owned(),
-            (_, Some(f)) => f.clone(),
+            (Some(_), _) => (None, t("Leyendo…", "Reading…").to_owned(), ""),
+            (_, Some(f)) => (Some(Icono::Cuidado), f.clone(), ""),
             _ if !p.vista.is_empty() => return,
-            _ if p.buscando() => t("Buscando…", "Searching…").to_owned(),
-            _ if p.busqueda.as_ref().is_some_and(|b| !b.trim().is_empty()) => {
-                t("No hay nada con ese nombre", "Nothing has that name").to_owned()
+            _ if p.buscando() => (Some(Icono::Buscar), t("Buscando…", "Searching…").to_owned(), ""),
+            _ if p.busqueda.as_ref().is_some_and(|b| !b.trim().is_empty()) => (
+                Some(Icono::Buscar),
+                t("No hay nada con ese nombre", "Nothing has that name").to_owned(),
+                t("Ni aquí ni en las subcarpetas", "Neither here nor in the subfolders"),
+            ),
+            _ if p.ruta == lugares::papelera() => {
+                (Some(Icono::Papelera), t("La papelera está vacía", "The trash is empty").to_owned(), "")
             }
-            _ if p.ruta == lugares::papelera() => t("La papelera está vacía", "The trash is empty").to_owned(),
-            _ => t("La carpeta está vacía", "The folder is empty").to_owned(),
+            _ if p.solo_ocultos() => (
+                Some(vacia),
+                t("Aquí solo hay archivos ocultos", "There are only hidden files here").to_owned(),
+                t("Ctrl+H los enseña", "Ctrl+H shows them"),
+            ),
+            _ => (
+                Some(vacia),
+                t("La carpeta está vacía", "The folder is empty").to_owned(),
+                t("Arrastra algo aquí para guardarlo", "Drag something here to keep it"),
+            ),
         };
         let c = pos2(zona.center().x, (zona.top() + cabeza + zona.bottom()) / 2.0);
         if p.cargando.is_some() {
             ui.painter().rect_filled(zona, 0.0, tema.panel);
         }
-        ui.painter().text(c, egui::Align2::CENTER_CENTER, texto, FontId::proportional(16.0), tema.tenue);
+        let mut p = ui.painter().clone();
+        p.set_opacity(aparecer(ui.ctx(), Id::unique("nada").with((self.pestanas[self.cual].id, icono))));
+        let cabe = zona.height() - cabeza > 220.0;
+        if let Some(i) = icono.filter(|_| cabe) {
+            let c = c - vec2(0.0, 46.0);
+            p.circle_filled(c, 52.0, tema.texto.gamma_multiply(0.045));
+            dibujar_a(&p, i, c, 58.0, tema.tenue.gamma_multiply(0.8));
+        }
+        let y = c.y + if icono.is_some() && cabe { 32.0 } else { 0.0 };
+        p.text(pos2(c.x, y), egui::Align2::CENTER_CENTER, texto, FontId::proportional(16.0), tema.texto);
+        let en = pos2(c.x, y + 24.0);
+        p.text(en, egui::Align2::CENTER_CENTER, ademas, FontId::proportional(13.0), tema.tenue);
     }
 }
 
 const LADOS: f32 = 10.0;
+/// Lo que ocupa el nombre de un grupo en la lista.
+const GRUPO: f32 = 34.0;
 /// La ventana solo avisa de Ctrl+V si cree que hay algo que pegar, y el portapapeles del sistema no lo mira.
 const MARCA: &str = "\u{200b}";
 /// Un tercer clic tan seguido sobra: que no abra lo que haya salido debajo.
@@ -1124,16 +1178,34 @@ struct Rejilla {
     /// Lo que se puede pulsar de cada celda: entre dos queda sitio para empezar un recuadro.
     ficha: Vec2,
     origen: Pos2,
+    /// Solo en la lista: el nombre de cada uno ocupa sitio encima de sus filas.
+    grupos: Arc<[Grupo]>,
 }
 
 impl Rejilla {
     fn celda_de(&self, i: usize) -> Rect {
         let (f, c) = (i / self.columnas, i % self.columnas);
-        Rect::from_min_size(self.origen + vec2(c as f32 * self.celda.x, f as f32 * self.celda.y), self.celda)
+        let nombres = self.grupos.partition_point(|g| g.0 <= i) as f32 * GRUPO;
+        let min = self.origen + vec2(c as f32 * self.celda.x, f as f32 * self.celda.y + nombres);
+        Rect::from_min_size(min, self.celda)
     }
 
     fn alto(&self) -> f32 {
-        self.origen.y + self.n.div_ceil(self.columnas) as f32 * self.celda.y
+        self.origen.y + self.n.div_ceil(self.columnas) as f32 * self.celda.y + self.grupos.len() as f32 * GRUPO
+    }
+
+    /// Dónde empieza el nombre de un grupo.
+    fn arriba_de(&self, n: usize) -> f32 {
+        self.origen.y + self.grupos[n].0 as f32 * self.celda.y + n as f32 * GRUPO
+    }
+
+    /// Qué línea hay a esa altura. Con `true`, lo que hay es el nombre de su grupo.
+    fn linea(&self, y: f32) -> (usize, bool) {
+        let n = (0..self.grupos.len()).take_while(|n| self.arriba_de(*n) <= y).count();
+        if n > 0 && y < self.arriba_de(n - 1) + GRUPO {
+            return (self.grupos[n - 1].0, true);
+        }
+        (((y - self.origen.y - n as f32 * GRUPO) / self.celda.y).max(0.0) as usize, false)
     }
 
     fn ficha_de(&self, i: usize) -> Rect {
@@ -1141,17 +1213,17 @@ impl Rejilla {
     }
 
     fn en(&self, x: Pos2) -> Option<usize> {
-        let d = (x - self.origen) / self.celda;
-        if d.x < 0.0 || d.y < 0.0 || d.x >= self.columnas as f32 {
+        let c = (x.x - self.origen.x) / self.celda.x;
+        let (f, nombre) = self.linea(x.y);
+        if c < 0.0 || x.y < self.origen.y || c >= self.columnas as f32 || nombre {
             return None;
         }
-        let i = d.y as usize * self.columnas + d.x as usize;
+        let i = f * self.columnas + c as usize;
         (i < self.n && self.ficha_de(i).contains(x)).then_some(i)
     }
 
     fn en_recuadro(&self, r: Rect) -> impl Iterator<Item = usize> {
-        let fila = |y: f32| ((y - self.origen.y) / self.celda.y).max(0.0) as usize;
-        let (a, b) = (fila(r.top()) * self.columnas, (fila(r.bottom()) + 1) * self.columnas);
+        let (a, b) = (self.linea(r.top()).0 * self.columnas, (self.linea(r.bottom()).0 + 1) * self.columnas);
         (a.min(self.n)..b.min(self.n)).filter(move |i| self.ficha_de(*i).intersects(r))
     }
 }
@@ -1274,7 +1346,8 @@ mod pruebas {
     use super::*;
 
     fn rejilla() -> Rejilla {
-        Rejilla { n: 10, columnas: 4, celda: vec2(100.0, 120.0), ficha: vec2(92.0, 112.0), origen: pos2(10.0, 60.0) }
+        let (celda, ficha, origen) = (vec2(100.0, 120.0), vec2(92.0, 112.0), pos2(10.0, 60.0));
+        Rejilla { n: 10, columnas: 4, celda, ficha, origen, grupos: Arc::default() }
     }
 
     #[test]
@@ -1287,6 +1360,27 @@ mod pruebas {
             assert_eq!(g.en(x), None);
         }
         assert_eq!(g.alto(), 60.0 + 3.0 * 120.0);
+    }
+
+    #[test]
+    fn los_nombres_de_los_grupos_ocupan_sitio() {
+        let grupos = [(0, "a".to_owned()), (2, "b".to_owned()), (3, "c".to_owned())].into();
+        let (celda, ficha, origen) = (vec2(500.0, 30.0), vec2(500.0, 28.0), pos2(10.0, 60.0));
+        let g = Rejilla { n: 6, columnas: 1, celda, ficha, origen, grupos };
+        assert_eq!(g.alto(), 60.0 + 6.0 * 30.0 + 3.0 * GRUPO);
+        for i in 0..6 {
+            let r = g.celda_de(i);
+            assert_eq!((g.en(r.center()), g.linea(r.top() + 1.0)), (Some(i), (i, false)));
+        }
+        // Encima de un nombre no hay nada, y no se monta con las filas.
+        for (n, primero) in [(0, 0), (1, 2), (2, 3)] {
+            let y = g.arriba_de(n);
+            assert_eq!((g.en(pos2(50.0, y + 5.0)), g.linea(y + 5.0)), (None, (primero, true)));
+            assert_eq!(y + GRUPO, g.celda_de(primero).top());
+        }
+        let r = Rect::from_min_max(pos2(20.0, g.arriba_de(1) + 2.0), pos2(30.0, g.arriba_de(2) + 2.0));
+        assert_eq!(g.en_recuadro(r).collect::<Vec<_>>(), [2]);
+        assert_eq!((g.linea(0.0), g.linea(9000.0).0 > 6), ((0, false), true));
     }
 
     #[test]

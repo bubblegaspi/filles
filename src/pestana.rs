@@ -1,12 +1,30 @@
 //! Una pestaña: qué carpeta enseña, qué hay elegido en ella y por dónde se ha pasado.
 
-use crate::leer::{Buscador, Busqueda, Entrada, Orden, leer, ordenar};
+use crate::idioma::t;
+use crate::leer::{Buscador, Busqueda, Entrada, Orden, Por, leer, ordenar};
+use crate::texto::Epocas;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
 pub type Lectura = Result<Vec<Arc<Entrada>>, String>;
+
+/// El primero de los suyos en la vista, y su nombre.
+pub type Grupo = (usize, String);
+
+fn agrupar(v: &[Arc<Entrada>]) -> Vec<Grupo> {
+    let (epocas, mut antes, mut grupos) = (Epocas::ahora(), None, vec![]);
+    for (i, e) in v.iter().enumerate() {
+        // Las carpetas van siempre primero, todas juntas.
+        let suya = (!e.carpeta).then(|| epocas.de(e.fecha));
+        if antes != Some(suya) {
+            grupos.push((i, suya.map_or_else(|| t("Carpetas", "Folders").into(), |x| x.nombre())));
+            antes = Some(suya);
+        }
+    }
+    grupos
+}
 
 /// Un sitio por el que se pasó, para volver a dejarlo como estaba.
 struct Sitio {
@@ -22,6 +40,8 @@ pub struct Pestana {
     halladas: Vec<Arc<Entrada>>,
     /// Lo que se ve, ya filtrado y en orden.
     pub vista: Vec<Arc<Entrada>>,
+    /// Por fechas, dónde empieza cada parte y cómo se llama.
+    pub grupos: Arc<[Grupo]>,
     pub elegidas: HashSet<PathBuf>,
     /// Dónde están las flechas.
     pub foco: Option<usize>,
@@ -54,6 +74,7 @@ impl Pestana {
             todas: vec![],
             halladas: vec![],
             vista: vec![],
+            grupos: Arc::default(),
             elegidas: elegida.iter().cloned().collect(),
             foco: None,
             ancla: 0,
@@ -149,6 +170,11 @@ impl Pestana {
         self.halladas.retain(|e| crate::papelera::hay(&e.ruta));
     }
 
+    /// No se ve nada, pero hay archivos ocultos.
+    pub fn solo_ocultos(&self) -> bool {
+        self.vista.is_empty() && !self.todas.is_empty() && self.busqueda.is_none()
+    }
+
     pub fn elegida(&self, i: usize) -> bool {
         self.vista.get(i).is_some_and(|e| self.elegidas.contains(&e.ruta))
     }
@@ -164,6 +190,9 @@ impl Pestana {
         let vale = |e: &&Arc<Entrada>| (ocultas || !e.oculta()) && que.vale(&e.nombre);
         self.vista = self.todas.iter().filter(vale).cloned().collect();
         ordenar(&mut self.vista, orden);
+        // Lo que se va hallando al buscar llega sin orden.
+        let por_partes = orden.por == Por::Fecha && que.vacia();
+        self.grupos = if por_partes { agrupar(&self.vista).into() } else { Arc::default() };
         if !que.vacia() {
             self.vista.extend(self.halladas.iter().cloned());
         }
@@ -319,6 +348,24 @@ mod pruebas {
         assert_eq!(elegidas(&p), ["c", "d", "e"]);
         p.elegir(0, false, false);
         assert_eq!(elegidas(&p), ["a"]);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn por_fechas_se_parte_en_grupos() {
+        let d = con("grupos", &["carpeta/", "hoy", "viejo", "otro viejo"]);
+        let hace = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        for n in ["viejo", "otro viejo"] {
+            std::fs::File::options().write(true).open(d.join(n)).unwrap().set_modified(hace).unwrap();
+        }
+        let mut p = abierta(&d);
+        assert!(p.grupos.is_empty());
+        let orden = Orden { por: Por::Fecha, al_reves: true };
+        p.arreglar(orden, false);
+        let v: Vec<_> = p.grupos.iter().map(|g| (g.0, g.1.as_str())).collect();
+        assert_eq!(v, [(0, t("Carpetas", "Folders")), (1, t("Hoy", "Today")), (2, "2001")]);
+        p.buscar(Some("o".into()), orden, false, || {});
+        assert!(p.grupos.is_empty());
         std::fs::remove_dir_all(d).unwrap();
     }
 

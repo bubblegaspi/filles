@@ -22,6 +22,8 @@ pub enum Que {
     Icono(Arc<[String]>, bool),
     /// El nombre del suyo, o la ruta.
     Programa(Arc<str>),
+    /// Una carpeta con las fotos que tiene dentro, y los nombres de su icono.
+    Carpeta(PathBuf, Option<SystemTime>, Arc<[String]>),
     Miniatura(PathBuf, Option<SystemTime>, Arc<str>),
     /// La misma para la vista rápida, sin quitarle la suya a la cuadrícula.
     Grande(PathBuf, Option<SystemTime>, Arc<str>),
@@ -114,7 +116,9 @@ impl Dibujos {
     /// Al acabar: pide lo que faltó, y olvida lo más antiguo si ya es mucho.
     pub fn acabar(&mut self) {
         let mut c = abrir(&self.comun.0);
-        let quiero = std::mem::take(&mut self.quiero);
+        let mut quiero = std::mem::take(&mut self.quiero);
+        // Mirar dentro de las carpetas, cuando ya esté todo lo demás.
+        quiero.sort_by_key(|q| lenta(&q.0));
         if c.quiero != quiero {
             c.quiero = quiero;
             self.comun.1.notify_all();
@@ -168,8 +172,19 @@ impl Dibujos {
 
     /// El de su tipo, tenga miniatura o no.
     pub fn icono(&mut self, e: &Entrada, lado: usize) -> Option<Dibujo> {
+        let que = self.que_icono(e);
+        self.pedir(que, lado).0
+    }
+
+    /// La carpeta con sus fotos asomando, si tiene y ya se han mirado.
+    pub fn con_fotos(&mut self, e: &Entrada, lado: usize) -> Option<Dibujo> {
+        let Que::Icono(nombres, _) = self.que_icono(e) else { return None };
+        self.pedir(Que::Carpeta(e.ruta.clone(), e.fecha, nombres), lado).0
+    }
+
+    fn que_icono(&mut self, e: &Entrada) -> Que {
         let que = if e.carpeta { carpeta(&e.ruta) } else { None };
-        let que = que.unwrap_or_else(|| {
+        que.unwrap_or_else(|| {
             let hacer = || {
                 let nombres = match e.carpeta {
                     true => ["folder".to_owned(), "inode-directory".to_owned()].into(),
@@ -178,8 +193,7 @@ impl Dibujos {
                 Que::Icono(nombres, false)
             };
             self.iconos.entry(e.tipo.clone()).or_insert_with(hacer).clone()
-        });
-        self.pedir(que, lado).0
+        })
     }
 }
 
@@ -193,10 +207,17 @@ fn carpeta(ruta: &Path) -> Option<Que> {
     c.get(ruta).cloned()
 }
 
+fn lenta(q: &Que) -> bool {
+    matches!(q, Que::Carpeta(..))
+}
+
 fn trabajar((comun, hay): &(Mutex<Comun>, Condvar), ctx: &Context) {
     let mut c = abrir(comun);
     loop {
-        let Some((que, lado)) = c.quiero.iter().find(|(q, _)| !c.ocupados.contains(q)).cloned() else {
+        // Las carpetas nunca ocupan todos los hilos: que lo que se vea después no tenga que esperarlas.
+        let bastan = c.ocupados.iter().filter(|q| lenta(q)).count() >= HILOS / 2;
+        let libre = |q: &Que| !c.ocupados.contains(q) && !(bastan && lenta(q));
+        let Some((que, lado)) = c.quiero.iter().find(|(q, _)| libre(q)).cloned() else {
             c = hay.wait(c).unwrap_or_else(|e| e.into_inner());
             continue;
         };
@@ -206,6 +227,10 @@ fn trabajar((comun, hay): &(Mutex<Comun>, Condvar), ctx: &Context) {
         let imagen = match &que {
             Que::Icono(nombres, _) => tema().buscar(nombres).and_then(|r| icono(r, lado)).map(|i| (i, None)),
             Que::Programa(n) => de_programa(n).and_then(|r| icono(r, lado)).map(|i| (i, None)),
+            Que::Carpeta(ruta, _, nombres) => tema()
+                .buscar(nombres)
+                .and_then(|r| crate::asomar::carpeta(ruta, &icono(r, lado)?, lado))
+                .map(|i| (i, None)),
             Que::Miniatura(ruta, fecha, tipo) | Que::Grande(ruta, fecha, tipo) => {
                 miniaturas::hacer(ruta, tipo, *fecha, lado)
             }
