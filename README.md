@@ -8,10 +8,13 @@
 - **Rápido:** una carpeta con diez mil cosas se mueve igual que una con diez, y en reposo no gasta nada.
 - **Vista rápida:** Espacio enseña en grande lo elegido sin abrir ningún programa: fotos, GIF, vídeos, música, la primera
   página de un PDF, textos y lo que hay dentro de una carpeta o un comprimido. Las flechas pasan a lo siguiente.
+- **Se reconoce de un vistazo:** las fotos asoman de su carpeta, los vídeos dicen cuánto duran y los PDF parecen hojas.
+  Al ordenar por fecha, la lista se separa en «Hoy», «Ayer», «Esta semana»…
 - **Todo se deshace** con Ctrl+Z: copiar, mover, cambiar nombres, borrar y extraer.
 - **Comprimidos:** un doble clic los saca al lado, también con contraseña. Al comprimir, el final del nombre dice el formato
   (`.zip`, `.7z`, `.tar.zst`…).
-- **Discos:** los que no están montados salen apagados en la barra. Un clic los monta y entra; un botón los expulsa.
+- **Discos:** los que no están montados salen apagados en la barra. Un clic los monta y entra; un botón los
+  expulsa. Una barrita enseña lo llenos que están.
 - **Se lleva bien con los demás:** arrastrar y pegar desde y hacia otros programas, la misma papelera, las mismas miniaturas
   y las mismas carpetas fijadas que Nautilus, y los iconos de tu tema.
 - Pestañas, lista o cuadrícula, orden por carpeta, búsqueda en subcarpetas, «Abrir con» y propiedades.
@@ -50,7 +53,7 @@ Lo demás es opcional, y sin ello solo falta esa parte:
 | comprimidos | `bsdtar` (libarchive), y `7zip` para los 7z y rar con contraseña |
 | montar discos | `udisks2` |
 | ver vídeos y oír música en la vista rápida | `mpv` (libmpv) |
-| miniaturas de vídeo y portadas | `ffmpeg` |
+| miniaturas de vídeo, cuánto dura y portadas | `ffmpeg` |
 | ver los PDF | `poppler` |
 
 En Arch: `sudo pacman -S --needed libarchive 7zip udisks2 mpv ffmpeg poppler`
@@ -99,6 +102,7 @@ El orden se recuerda para cada carpeta; la vista y los tamaños, para todas.
 - `pestana.rs`: qué se ve en cada pestaña, lo elegido y por dónde se ha pasado. `mirar.rs`: avisa de los cambios (inotify).
 - `dibujos.rs`: cuatro hilos que hacen los iconos y las miniaturas de lo que se ve, y nada más.
 - `miniaturas.rs`: las guarda en `~/.cache/thumbnails`, las mismas que usan Nautilus y los demás.
+- `marcas.rs`: lo que se dibuja sobre cada miniatura según lo que es. `asomar.rs`: las carpetas con sus fotos.
 - `temas.rs`: los iconos del tema del escritorio. `tipos.rs`: qué es cada archivo, según shared-mime-info.
 - `tareas.rs`: copiar, mover y borrar, cada cosa en su hilo, apuntando cómo se deshace. `papelera.rs`: la de freedesktop.
 - `ordenes.rs`: qué se hace con lo elegido, lo pegado y lo soltado. `cuadros.rs`: las preguntas, los avisos y el avance.
@@ -107,7 +111,7 @@ El orden se recuerda para cada carpeta; la vista y los tamaños, para todas.
 - `vistazo.rs`: la vista rápida. Dos hilos leen lo que se ve y las fotos de los lados. `vista.rs`: el zoom. `video.rs`: vídeo
   y sonido con libmpv.
 - `servicio.rs`: contesta por D-Bus al «mostrar en la carpeta» de los navegadores. Lo arranca el sistema y se va solo.
-- `animar.rs`: los cambios de color y lo que aparece y se va.
+- `animar.rs`: los cambios de color, lo que se desliza y lo que aparece y se va.
 - `arrastre.rs`: arrastrar y el portapapeles en Wayland, que la librería de ventanas no sabe.
 - `lugares.rs`: la barra lateral. Las carpetas fijadas son las de `~/.config/gtk-3.0/bookmarks`, las de Nautilus.
 - `app.rs`: la ventana, el teclado y los archivos. `mandos.rs`: lo de alrededor. `cristal.rs`: el desenfoque.
