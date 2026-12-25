@@ -2,6 +2,7 @@
 
 use crate::animar::{aparecer, mezcla, suave};
 use crate::app::{Accion, App};
+use crate::comprimidos::con_final;
 use crate::iconos::{Icono, dibujar};
 use crate::idioma::{espanol, t};
 use crate::leer::Entrada;
@@ -24,10 +25,17 @@ const BORDE: f32 = 20.0;
 const TARDA: Duration = Duration::from_millis(300);
 const SE_APAGA: Duration = Duration::from_millis(220);
 
+/// Para qué se pide un nombre.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Que {
+    Cambiar(PathBuf),
+    Carpeta,
+    Comprimir(Vec<PathBuf>),
+}
+
 pub enum Cuadro {
     Nombre {
-        /// Lo que cambia de nombre, o nada si es una carpeta nueva.
-        que: Option<PathBuf>,
+        que: Que,
         texto: String,
         /// Lo que se deja señalado al abrirlo: el nombre sin su final.
         senalar: Option<usize>,
@@ -42,7 +50,7 @@ pub enum Cuadro {
 }
 
 impl Cuadro {
-    pub fn nombre(que: Option<PathBuf>, texto: String, carpeta: bool) -> Self {
+    pub fn nombre(que: Que, texto: String, carpeta: bool) -> Self {
         let base = if carpeta { texto.as_ref() } else { partir(texto.as_ref()).0 };
         let senalar = Some(base.to_string_lossy().chars().count());
         Self::Nombre { que, texto, senalar, junto: None, fallo: String::new() }
@@ -148,7 +156,11 @@ impl App {
             p.add(self.caja(&p, r));
             ui.interact(r, ui.scope_id().with("dentro"), Sense::click_and_drag());
             no |= fuera.is_pointer_button_down_on();
-            let boton = if que.is_some() { t("Cambiar", "Rename") } else { t("Crear", "Create") };
+            let boton = match que {
+                Que::Cambiar(_) => t("Cambiar", "Rename"),
+                Que::Carpeta => t("Crear", "Create"),
+                Que::Comprimir(_) => t("Comprimir", "Compress"),
+            };
             let fila = Rect::from_min_size(r.min + Vec2::splat(10.0), vec2(r.width() - 20.0, BOTON));
             let pulsado = self.botones(ui, fila, &[(boton, Estilo::Principal)]).is_some();
             let campo = fila.with_max_x(fila.right() - recortado(&p, boton, 13.5, tema.texto, 200.0).size().x - 38.0);
@@ -165,10 +177,13 @@ impl App {
                 ctx.request_repaint();
             }
             if resp.changed() {
-                let a = que
-                    .as_ref()
-                    .map_or_else(|| self.pestanas[self.cual].ruta.join(&texto), |q| q.with_file_name(&texto));
-                let ocupado = !texto.is_empty() && Some(&a) != que.as_ref() && hay(&a);
+                let aqui = &self.pestanas[self.cual].ruta;
+                let a = match &que {
+                    Que::Cambiar(q) => q.with_file_name(&texto),
+                    Que::Carpeta => aqui.join(&texto),
+                    Que::Comprimir(_) => aqui.join(con_final(&texto)),
+                };
+                let ocupado = !texto.is_empty() && que != Que::Cambiar(a.clone()) && hay(&a);
                 fallo = if ocupado { t("Ya hay algo con ese nombre", "Something already has that name") } else { "" }
                     .into();
             }
@@ -182,7 +197,7 @@ impl App {
             return None;
         }
         if hecho.inner || aceptar {
-            match self.poner_nombre(ctx, que.as_deref(), &texto) {
+            match self.poner_nombre(ctx, &que, &texto) {
                 Ok(()) => return None,
                 Err(e) => fallo = e,
             }
@@ -533,6 +548,8 @@ fn titulo(ta: &Tarea) -> String {
         Pedido::Tirar(v) => con(t("A la papelera:", "To the trash:"), cuantos(v)),
         Pedido::Recuperar(v) => con(t("Devolviendo", "Putting back"), cuantos(v)),
         Pedido::Destruir(v) => con(t("Borrando", "Deleting"), cuantos(v)),
+        Pedido::Extraer { de, .. } => con(t("Extrayendo", "Extracting"), cuantos(de)),
+        Pedido::Comprimir { a, .. } => con(t("Creando", "Creating"), entre_comillas(a)),
         Pedido::Deshacer(_) => t("Deshaciendo", "Undoing").into(),
     }
 }
@@ -578,7 +595,7 @@ mod pruebas {
 
     #[test]
     fn al_cambiar_un_nombre_se_senala_sin_su_final() {
-        let n = |s: &str, c| match Cuadro::nombre(None, s.into(), c) {
+        let n = |s: &str, c| match Cuadro::nombre(Que::Carpeta, s.into(), c) {
             Cuadro::Nombre { senalar, .. } => senalar.unwrap(),
             _ => 0,
         };

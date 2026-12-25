@@ -2,6 +2,7 @@
 //! a la papelera; lo que aún se está copiando tiene otro nombre, así que nada a medias parece entero; y un original solo
 //! se quita cuando su copia ya está escrita en el disco. Todo apunta cómo deshacerse.
 
+use crate::comprimidos;
 use crate::idioma::t;
 use crate::papelera::{Papelera, archivo_de, borrar_del_todo, hay, nota_de, original, renombrar};
 use crate::texto::peso;
@@ -12,6 +13,7 @@ use std::io::{Error, ErrorKind, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant, SystemTime};
@@ -31,6 +33,16 @@ pub enum Pedido {
     Recuperar(Vec<PathBuf>),
     /// De la papelera a ninguna parte.
     Destruir(Vec<PathBuf>),
+    /// Cada uno, a su carpeta dentro de `a`.
+    Extraer {
+        de: Vec<PathBuf>,
+        a: PathBuf,
+    },
+    /// Todo en un archivo nuevo, `a`.
+    Comprimir {
+        de: Vec<PathBuf>,
+        a: PathBuf,
+    },
     Deshacer(Hecho),
 }
 
@@ -148,6 +160,21 @@ impl Tarea {
         self.responder(Respuesta::Saltar, false);
     }
 
+    /// Si lee o escribe en algo de esa carpeta.
+    pub fn toca(&self, carpeta: &Path) -> bool {
+        let dentro = |r: &PathBuf| r.starts_with(carpeta);
+        match &self.pedido {
+            Pedido::Llevar { de, a, .. } | Pedido::Extraer { de, a } | Pedido::Comprimir { de, a } => {
+                dentro(a) || de.iter().any(dentro)
+            }
+            Pedido::Tirar(v) | Pedido::Recuperar(v) | Pedido::Destruir(v) => v.iter().any(dentro),
+            Pedido::Deshacer(Hecho(v)) => v.iter().any(|p| match p {
+                Paso::Volver { de, a } => dentro(de) || dentro(a),
+                Paso::Sobra(r) | Paso::Sacar(r) => dentro(r),
+            }),
+        }
+    }
+
     pub fn cancelada(&self) -> bool {
         self.fin.load(Relaxed)
     }
@@ -202,6 +229,12 @@ pub fn motivo(e: &Error) -> String {
         ErrorKind::Interrupted => t("cancelado", "cancelled").into(),
         _ => e.to_string(),
     }
+}
+
+/// Dónde se va haciendo algo que se llamará `a`: al lado, escondido y con un nombre que dice que está a medias.
+fn parte_de(a: &Path) -> PathBuf {
+    static CUAL: AtomicU64 = AtomicU64::new(0);
+    a.with_file_name(format!(".filles-{}-{}.parte", std::process::id(), CUAL.fetch_add(1, Relaxed)))
 }
 
 /// Un archivo que ya se copió, para quitar el original si no ha cambiado mientras tanto.
@@ -292,6 +325,16 @@ impl<'a> Obra<'a> {
                 borrar_del_todo(&r)?;
                 nota.map_or(Ok(()), std::fs::remove_file)
             }),
+            Pedido::Extraer { de, a } => {
+                abrir(self.avance).total = de.iter().map(|r| self.medir(r)).sum();
+                self.cada_una(de, |s, r| s.extraer(&r, &a));
+            }
+            Pedido::Comprimir { de, a } => {
+                abrir(self.avance).total = de.iter().map(|r| self.medir(r)).sum();
+                if let Err(e) = self.comprimir(&de, &a) {
+                    self.fallo(&a, &e);
+                }
+            }
             Pedido::Deshacer(Hecho(mut pasos)) => {
                 pasos.reverse();
                 self.cada_una(pasos, Self::deshacer);
@@ -546,11 +589,87 @@ impl<'a> Obra<'a> {
         }
     }
 
+    /// Ejecuta algo contando lo que lleva leído, según `leido`, de los `tam` que son.
+    fn correr(&mut self, c: Command, tam: u64, leido: &dyn Fn(u32) -> Option<u64>) -> Hacer {
+        let (mut antes, fin) = (0, self.fin);
+        let hecho = comprimidos::correr(c, &|| !fin.load(Relaxed), &mut |pid| {
+            // Sin llegar al total: decir que ha acabado le toca a quien lo sabe.
+            let va = leido(pid).unwrap_or(0).min(tam - tam / 100);
+            self.avanzar(va.saturating_sub(antes), 0);
+            antes = antes.max(va);
+        });
+        if hecho.is_ok() {
+            self.avanzar(tam - antes, 0);
+        }
+        hecho
+    }
+
+    /// Se saca en una carpeta escondida. Si dentro solo hay una cosa, esa es la que queda; si no, la carpeta, con el
+    /// nombre del archivo.
+    fn extraer(&mut self, de: &Path, a: &Path) -> Hacer {
+        let de = &std::fs::canonicalize(de)?;
+        let como = a.join(comprimidos::sin_final(de.file_name().unwrap_or_default()));
+        let parte = parte_de(&como);
+        std::fs::create_dir(&parte)?;
+        let hecho = comprimidos::orden_extraer(de, &parte)
+            .and_then(|c| self.correr(c, self.medir(de), &|pid| comprimidos::leido_de(pid, de)))
+            .and_then(|()| {
+                let dentro: Vec<_> = std::fs::read_dir(&parte)?.flatten().map(|e| e.path()).collect();
+                let (sale, sitio) = match dentro.as_slice() {
+                    [] => return Err(Error::other(t("está vacío", "it is empty"))),
+                    [una] => (una, a.join(una.file_name().unwrap_or_default())),
+                    _ => (&parte, como.clone()),
+                };
+                // Para cambiar de sitio una carpeta hay que poder escribir en ella.
+                let m = std::fs::symlink_metadata(sale)?;
+                let modo = m.permissions().mode();
+                if m.is_dir() && modo & 0o200 == 0 {
+                    std::fs::set_permissions(sale, Permissions::from_mode(modo | 0o700))?;
+                }
+                self.estrenar(sale, &sitio)
+            });
+        // Lo que quede, incluida la carpeta escondida.
+        if hay(&parte) {
+            _ = borrar_del_todo(&parte);
+        }
+        hecho
+    }
+
+    fn comprimir(&mut self, de: &[PathBuf], a: &Path) -> Hacer {
+        let mut vistos = std::collections::HashSet::new();
+        if !de.iter().all(|r| vistos.insert(r.file_name())) {
+            let no = t("hay dos cosas con el mismo nombre", "two of the items have the same name");
+            return Err(Error::other(no));
+        }
+        let parte = parte_de(a);
+        let c = comprimidos::orden_comprimir(de, &parte, &a.to_string_lossy());
+        // Aparte: `correr` también necesita el avance.
+        let total = abrir(self.avance).total;
+        let hecho = self.correr(c, total, &comprimidos::leido).and_then(|()| self.estrenar(&parte, a));
+        if hecho.is_err() {
+            _ = std::fs::remove_file(&parte);
+        }
+        hecho
+    }
+
+    /// Le pone su nombre a algo recién hecho, o el siguiente libre.
+    fn estrenar(&mut self, parte: &Path, a: &Path) -> Hacer {
+        let mut sitio = nombre_libre(a);
+        while let Err(e) = renombrar(parte, &sitio) {
+            // Alguien lo ha ocupado justo ahora.
+            if e.kind() != ErrorKind::AlreadyExists {
+                return Err(e);
+            }
+            sitio = nombre_libre(a);
+        }
+        self.r.hecho.0.push(Paso::Sobra(sitio.clone()));
+        self.r.nuevas.push(sitio);
+        Ok(())
+    }
+
     /// Copia con otro nombre y lo pone al acabar. Con `quitar`, lo que había va antes a la papelera.
     fn copiar(&mut self, de: &Path, a: &Path, quitar: bool, copiados: Option<&mut Vec<Copiado>>) -> Hacer {
-        static CUAL: AtomicU64 = AtomicU64::new(0);
-        let suyo = format!(".filles-{}-{}.parte", std::process::id(), CUAL.fetch_add(1, Relaxed));
-        let parte = a.with_file_name(suyo);
+        let parte = parte_de(a);
         let mut suyos = vec![];
         let fallos = self.r.fallos.len();
         let mut hecho = self.duplicar(de, &parte, &mut suyos);
@@ -941,5 +1060,64 @@ mod pruebas {
         assert!(r.fallos.is_empty() && !en("s").exists());
         assert_eq!(std::fs::read_dir(d.join("basura/info")).unwrap().count(), 0);
         borrar_del_todo(&d).unwrap();
+    }
+
+    #[test]
+    fn comprimir_y_extraer_da_lo_mismo_y_no_pisa_nada() {
+        let d = con("comprimidos", &[]);
+        escribir(&d, &[("x/ñu.txt", "uno"), ("x/sub/b", "dos"), ("-raro", "tres"), ("@otro", "4")]);
+        let de = || vec![d.join("x"), d.join("-raro"), d.join("@otro")];
+        for f in [".zip", ".tar.zst", ".tar.xz", ".tar.gz", ".tar.bz2", ".7z", ".tar"] {
+            let a = d.join(format!("todo{f}"));
+            let r = hacer(&d, Pedido::Comprimir { de: de(), a: a.clone() }, Respuesta::Saltar, false).0;
+            assert_eq!((r.fallos, &r.nuevas), (vec![], &vec![a.clone()]), "{f}");
+            let r = hacer(&d, Pedido::Extraer { de: vec![a.clone()], a: d.clone() }, Respuesta::Saltar, false).0;
+            assert_eq!((r.fallos, &r.nuevas), (vec![], &vec![d.join("todo")]), "{f}");
+            let leer = |n: &str| std::fs::read_to_string(d.join("todo").join(n)).unwrap();
+            assert_eq!(["x/ñu.txt", "x/sub/b", "-raro", "@otro"].map(leer), ["uno", "dos", "tres", "4"], "{f}");
+            deshacer(&d, r.hecho);
+            assert!(!d.join("todo").exists() && a.exists());
+        }
+        // Una sola cosa dentro no necesita otra carpeta, y si ya está se le busca otro nombre.
+        let a = d.join("solo.zip");
+        hacer(&d, Pedido::Comprimir { de: vec![d.join("x")], a: a.clone() }, Respuesta::Saltar, false);
+        let r = hacer(&d, Pedido::Extraer { de: vec![a.clone()], a: d.clone() }, Respuesta::Saltar, false).0;
+        assert_eq!(r.nuevas, [d.join("x (2)")]);
+        let r = hacer(&d, Pedido::Comprimir { de: vec![d.join("x")], a }, Respuesta::Saltar, false).0;
+        assert_eq!(r.nuevas, [d.join("solo (2).zip")]);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn un_comprimido_malo_no_deja_nada() {
+        let d = con("comprimidos-malos", &[]);
+        escribir(&d, &[("basura.zip", "hola\n"), ("vacio.zip", ""), ("dentro.tar", ""), ("nota.txt", "abc")]);
+        let extraer = |n: &str| {
+            let a = Pedido::Extraer { de: vec![d.join(n)], a: d.clone() };
+            hacer(&d, a, Respuesta::Saltar, false).0
+        };
+        let bsdtar = |v: &[&str]| assert!(Command::new("bsdtar").current_dir(&d).args(v).status().unwrap().success());
+        // Uno que quiere escribir fuera de su carpeta.
+        bsdtar(&["-cPf", "fuera.tar", "-s", "|^nota|../../fuera|", "nota.txt"]);
+        bsdtar(&["-cf", "bien.zip", "--format", "zip", "nota.txt"]);
+        let bytes = std::fs::read(d.join("bien.zip")).unwrap();
+        std::fs::write(d.join("cortado.zip"), &bytes[..30]).unwrap();
+        let nombres = || {
+            let mut v: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name()).collect();
+            v.sort();
+            v
+        };
+        let antes = nombres();
+        for n in ["basura.zip", "vacio.zip", "fuera.tar", "cortado.zip", "no-esta.zip"] {
+            let r = extraer(n);
+            assert_eq!((r.fallos.len(), r.nuevas.len()), (1, 0), "{n}");
+            assert_eq!(nombres(), antes, "{n}");
+        }
+        assert!(!d.parent().unwrap().join("fuera.txt").exists());
+        // Uno suelto, sin nombre dentro.
+        bsdtar(&["-cf", "x.txt.gz", "--format", "raw", "-z", "nota.txt"]);
+        assert_eq!(extraer("x.txt.gz").nuevas, [d.join("x.txt")]);
+        assert_eq!(std::fs::read_to_string(d.join("x.txt")).unwrap(), "abc");
+        std::fs::remove_dir_all(d).unwrap();
     }
 }

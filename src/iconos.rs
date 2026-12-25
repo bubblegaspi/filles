@@ -21,6 +21,7 @@ pub enum Icono {
     Casa,
     Carpeta,
     Disco,
+    Expulsar,
 }
 
 const LADO: f32 = 20.0;
@@ -46,6 +47,7 @@ impl Icono {
             Self::Hecho => ("M4.5 10.5 8.5 14.5 15.5 6", ""),
             Self::Casa => ("M3.5 9.6 10 3.6 16.5 9.6M5.3 8.2V16.4H14.7V8.2", ""),
             Self::Carpeta => ("M3 15.5V4.5H8.3L10 6.5H17V15.5Z", ""),
+            Self::Expulsar => ("M5 11.5 10 5.5 15 11.5ZM5 15H15", ""),
             Self::Disco => (
                 "M5 5H15a2 2 0 0 1 2 2V13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM3 11H17",
                 "M13.1 13a.9 .9 0 1 0 1.8 0a.9 .9 0 1 0-1.8 0Z",
@@ -99,9 +101,10 @@ mod pruebas {
     #[test]
     fn todos_se_dibujan_y_ninguno_se_sale() {
         use Icono::*;
-        for i in
-            [Atras, Adelante, Arriba, Abajo, Buscar, Lista, Cuadricula, Menu, Mas, Cerrar, Hecho, Casa, Carpeta, Disco]
-        {
+        for i in [
+            Atras, Adelante, Arriba, Abajo, Buscar, Lista, Cuadricula, Menu, Mas, Cerrar, Hecho, Casa, Carpeta, Disco,
+            Expulsar,
+        ] {
             let m = i.imagen(40).unwrap();
             let hay = |x: usize, y: usize| m[(x, y)].a() > 0;
             assert!((0..1600).filter(|n| hay(n % 40, n / 40)).count() > 60, "{i:?}");

@@ -3,11 +3,12 @@
 
 use crate::app::{App, repintar};
 use crate::arrastre::{Suceso, Traido};
-use crate::cuadros::Cuadro;
+use crate::comprimidos::{con_final, se_extrae};
+use crate::cuadros::{Cuadro, Que};
 use crate::idioma::{espanol, t};
 use crate::lugares;
-use crate::papelera::{Papelera, nota_de, renombrar};
-use crate::tareas::{Hecho, Paso, Pedido, Resultado, Tarea, motivo, nombre_libre};
+use crate::papelera::{Papelera, hay, nota_de, renombrar};
+use crate::tareas::{Hecho, Paso, Pedido, Resultado, Tarea, motivo, nombre_libre, partir};
 use eframe::egui::{Context, Modifiers, Pos2, Rect, ViewportCommand};
 use std::collections::HashSet;
 use std::io::Write;
@@ -232,36 +233,80 @@ impl App {
         }
         if nueva {
             let aqui = self.p().ruta.join(t("Carpeta nueva", "New folder"));
-            return self.obras.cuadro = Some(Cuadro::nombre(None, nombre(&nombre_libre(&aqui)), false));
+            return self.obras.cuadro = Some(Cuadro::nombre(Que::Carpeta, nombre(&nombre_libre(&aqui)), false));
         }
         match self.p().que_hay_elegido().as_slice() {
             [] => {}
             [e] => {
-                self.obras.cuadro = Some(Cuadro::nombre(Some(e.ruta.clone()), e.nombre.clone(), e.carpeta));
+                self.obras.cuadro = Some(Cuadro::nombre(Que::Cambiar(e.ruta.clone()), e.nombre.clone(), e.carpeta));
                 self.p().seguir_foco = true;
             }
             _ => self.avisar(t("Elige solo uno para cambiarle el nombre", "Select only one to rename it")),
         }
     }
 
-    /// Cambia el nombre o crea la carpeta. Si no puede, devuelve por qué.
-    pub fn poner_nombre(&mut self, ctx: &Context, que: Option<&Path>, texto: &str) -> Result<(), String> {
+    /// Saca los comprimidos elegidos al lado de donde están.
+    pub fn extraer(&mut self, ctx: &Context) {
+        let v = self.elegidas().into_iter().filter(|r| se_extrae(&nombre(r)));
+        // En una búsqueda pueden ser de sitios distintos.
+        let mut por_carpeta: Vec<(PathBuf, Vec<PathBuf>)> = vec![];
+        for r in v {
+            let a = r.parent().unwrap_or(Path::new("/")).to_owned();
+            match por_carpeta.iter_mut().find(|x| x.0 == a) {
+                Some(x) => x.1.push(r),
+                None => por_carpeta.push((a, vec![r])),
+            }
+        }
+        for (a, de) in por_carpeta {
+            if en_papelera(&a) {
+                self.avisar(t("Sácalo antes de la papelera", "Take it out of the trash first"));
+            } else {
+                self.empezar(ctx, Pedido::Extraer { de, a }, Va::Nueva);
+            }
+        }
+    }
+
+    pub fn pedir_comprimir(&mut self) {
+        let (v, aqui) = (self.elegidas(), self.p().ruta.clone());
+        if v.is_empty() || en_papelera(&aqui) {
+            return;
+        }
+        let texto = match v.as_slice() {
+            [una] if una.is_dir() => nombre(una),
+            [una] => partir(nombre(una).as_ref()).0.to_string_lossy().into_owned(),
+            _ => nombre(&aqui),
+        };
+        let a = nombre_libre(&aqui.join(format!("{texto}.zip")));
+        self.obras.cuadro = Some(Cuadro::nombre(Que::Comprimir(v), nombre(&a), false));
+    }
+
+    /// Cambia el nombre, crea la carpeta o empieza a comprimir. Si no puede, devuelve por qué.
+    pub fn poner_nombre(&mut self, ctx: &Context, que: &Que, texto: &str) -> Result<(), String> {
         if let Some(mal) = mal_nombre(texto) {
             return Err(mal.into());
         }
         let (nueva, paso) = match que {
-            Some(r) if nombre(r) == texto => return Ok(()),
-            Some(r) => {
+            Que::Cambiar(r) if nombre(r) == texto => return Ok(()),
+            Que::Cambiar(r) => {
                 let a = r.with_file_name(texto);
                 renombrar(r, &a).map_err(|e| mayuscula(&motivo(&e)))?;
                 (a.clone(), Paso::Volver { de: a, a: r.to_owned() })
             }
-            None => {
+            Que::Carpeta => {
                 let a = self.p().ruta.join(texto);
                 std::fs::create_dir(&a).map_err(|e| mayuscula(&motivo(&e)))?;
                 (a.clone(), Paso::Sobra(a))
             }
+            Que::Comprimir(de) => {
+                let a = self.p().ruta.join(con_final(texto));
+                if hay(&a) {
+                    return Err(t("Ya hay algo con ese nombre", "Something already has that name").into());
+                }
+                self.empezar(ctx, Pedido::Comprimir { de: de.clone(), a }, Va::Nueva);
+                return Ok(());
+            }
         };
+        let que = if let Que::Cambiar(r) = que { Some(r.as_path()) } else { None };
         self.apuntar(Hecho(vec![paso]), Va::Nueva);
         self.p().cambio(que, Some(&nueva));
         self.p().senalar(vec![nueva]);
@@ -387,6 +432,8 @@ impl App {
                 };
                 Some(format!("{como} {}: {}", entre_comillas(a), cuantos(&r.nuevas)))
             }
+            Pedido::Extraer { .. } if algo => Some(format!("{}: {}", t("Extraído", "Extracted"), cuantos(&r.nuevas))),
+            Pedido::Comprimir { .. } if algo => Some(format!("{} {}", t("Creado", "Created"), cuantos(&r.nuevas))),
             Pedido::Tirar(v) if algo => {
                 Some(format!("{} {}", cuantos(&bien(v)), t("a la papelera", "moved to the trash")))
             }

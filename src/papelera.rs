@@ -73,7 +73,7 @@ impl Papelera {
     /// Lo que hay en todas: la tuya y las de los discos montados.
     pub fn todo(&self) -> Vec<PathBuf> {
         let u = usuario();
-        let discos = lugares::discos_montados();
+        let discos: Vec<_> = crate::discos::discos().into_iter().filter_map(|d| d.montado).collect();
         let suyas = discos.iter().flat_map(|d| [d.join(format!(".Trash-{u}")), d.join(format!(".Trash/{u}"))]);
         std::iter::once(self.casa.clone())
             .chain(suyas)

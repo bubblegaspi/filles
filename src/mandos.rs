@@ -3,6 +3,7 @@
 use crate::ajustes::{FILAS, TAMANOS};
 use crate::animar::{aparecer, mezcla, suave};
 use crate::app::{Accion, App, columnas};
+use crate::comprimidos::se_extrae;
 use crate::iconos::{Icono, dibujar};
 use crate::idioma::t;
 use crate::leer::Por;
@@ -192,27 +193,56 @@ impl App {
             for l in grupo {
                 let r = Rect::from_min_size(pos2(zona.left() + 8.0, y), vec2(zona.width() - 16.0, 33.0));
                 y += 34.0;
-                self.obras.destinos.push((r, Some(l.ruta.clone())));
+                let sin_montar = l.disco.as_ref().is_some_and(|d| d.montado.is_none());
+                let ocupado = self.discos.ocupados.contains(&l.ruta);
+                self.obras.destinos.push((r, (!sin_montar).then(|| l.ruta.clone())));
                 let resp = ui.interact(r, ui.scope_id().with(&l.ruta), Sense::click());
                 let este = l.ruta == aqui;
                 let aqui = suave(ui.ctx(), resp.id.with("aquí"), este);
                 p.rect_filled(r, 8.0, tema.acento.gamma_multiply(0.18 * aqui));
                 self.resaltar(ui, &resp, r);
                 let c = pos2(r.left() + 20.0, r.center().y);
+                // Un disco sin montar está ahí, pero apagado.
+                let ver = 1.0 - 0.5 * suave(ui.ctx(), resp.id.with("apagado"), sin_montar);
                 match self.dibujos.pedir(l.icono.clone(), lado as usize) {
                     (Some(d), _) => {
                         let ppp = ui.ctx().pixels_per_point();
                         let min = ((c - Vec2::splat(ICONO / 2.0)).to_vec2() * ppp).round() / ppp;
                         let donde = Rect::from_min_size(min.to_pos2(), Vec2::splat(lado / ppp));
-                        p.image(d.textura.id(), donde, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+                        p.image(
+                            d.textura.id(),
+                            donde,
+                            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+                            Color32::WHITE.gamma_multiply(ver),
+                        );
                     }
                     // El tema no lo tiene.
                     (None, true) => dibujar(&p, Icono::Carpeta, c, tema.tenue),
                     (None, false) => {}
                 }
-                let g = recortado(&p, &l.nombre, 13.5, tema.texto, r.width() - 48.0);
-                poner(&p, g, r.left() + 40.0, r.center().y);
-                if resp.middle_clicked() || resp.clicked() && ui.input(|i| i.modifiers.command) {
+                let montado = l.disco.as_ref().filter(|d| d.aparato.is_some() && d.montado.is_some());
+                let color = mezcla(tema.tenue, tema.texto, ver * 2.0 - 1.0);
+                let nombre = match ocupado {
+                    true if sin_montar => t("Montando…", "Mounting…"),
+                    true => t("Quitando…", "Removing…"),
+                    false => &l.nombre,
+                };
+                let hueco = if montado.is_some() { 74.0 } else { 48.0 };
+                poner(&p, recortado(&p, nombre, 13.5, color, r.width() - hueco), r.left() + 40.0, r.center().y);
+                if let Some(d) = montado.filter(|_| !ocupado) {
+                    let rb = Rect::from_center_size(pos2(r.right() - 17.0, r.center().y), Vec2::splat(25.0));
+                    let ayuda =
+                        if d.usb { t("Quitar sin peligro", "Safely remove") } else { t("Desmontar", "Unmount") };
+                    if ui.push_id(&l.ruta, |ui| self.boton(ui, rb, Icono::Expulsar, ayuda, true)).inner {
+                        hacer = Some(Accion::Quitar(d.clone()));
+                        continue;
+                    }
+                }
+                if let Some(d) = l.disco.as_ref().filter(|_| sin_montar) {
+                    if (resp.clicked() || resp.middle_clicked()) && !ocupado {
+                        hacer = Some(Accion::Montar(d.clone()));
+                    }
+                } else if resp.middle_clicked() || resp.clicked() && ui.input(|i| i.modifiers.command) {
                     hacer = Some(Accion::EnPestana(l.ruta.clone()));
                 } else if resp.clicked() {
                     hacer = Some(Accion::Ir(l.ruta.clone()));
@@ -363,7 +393,10 @@ impl App {
         }
         let mut hacer = fondo.clicked().then_some(Accion::EscribirRuta);
         let ruta = self.p().ruta.clone();
-        let trozos = trozos(&ruta);
+        let en_disco =
+            self.lugares.iter().flatten().filter_map(|l| Some((l.disco.as_ref()?.montado.as_deref()?, &l.nombre)));
+        let en_disco = en_disco.filter(|d| ruta.starts_with(d.0)).max_by_key(|d| d.0.as_os_str().len());
+        let trozos = trozos(&ruta, en_disco);
         let galeras: Vec<_> = trozos
             .iter()
             .enumerate()
@@ -600,6 +633,10 @@ impl App {
             if v.len() == 1 {
                 l.push(Boton(t("Cambiar el nombre", "Rename"), "F2", false, Accion::Renombrar));
             }
+            if v.iter().any(|e| se_extrae(&e.nombre)) {
+                l.push(Boton(t("Extraer aquí", "Extract here"), "", false, Accion::Extraer));
+            }
+            l.push(Boton(t("Comprimir…", "Compress…"), "", false, Accion::Comprimir));
             l.push(Boton(t("Mandar a la papelera", "Move to the trash"), supr, false, Accion::Tirar));
         }
         l
@@ -717,7 +754,7 @@ pub fn editor(texto: &mut String, id: Id) -> TextEdit<'_> {
 }
 
 /// Cada carpeta del camino. La primera es la personal, si se está dentro de ella, o la raíz.
-fn trozos(ruta: &Path) -> Vec<(String, PathBuf)> {
+fn trozos(ruta: &Path, disco: Option<(&Path, &String)>) -> Vec<(String, PathBuf)> {
     let base = if ruta.starts_with(casa()) { casa() } else { "/".into() };
     let mut v = vec![(String::new(), base.clone())];
     let mut r = base.clone();
@@ -725,6 +762,11 @@ fn trozos(ruta: &Path) -> Vec<(String, PathBuf)> {
     if ruta.starts_with(papelera()) {
         r = papelera();
         v.push((t("Papelera", "Trash").into(), r.clone()));
+    }
+    // Ni en qué carpeta se montan los discos.
+    if let Some((en, nombre)) = disco {
+        r = en.to_owned();
+        v.push((nombre.clone(), r.clone()));
     }
     let base = r.clone();
     for c in ruta.strip_prefix(&base).unwrap_or(ruta).components() {
@@ -769,11 +811,13 @@ mod pruebas {
 
     #[test]
     fn el_camino_empieza_en_casa_o_en_la_raiz() {
-        let v = trozos(&casa().join("a/b"));
+        let v = trozos(&casa().join("a/b"), None);
         assert_eq!(v.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["", "a", "b"]);
         assert_eq!((&v[0].1, &v[2].1), (&casa(), &casa().join("a/b")));
-        assert_eq!(trozos(Path::new("/")).len(), 1);
-        assert_eq!(trozos(Path::new("/usr/share"))[1], ("usr".into(), "/usr".into()));
+        assert_eq!(trozos(Path::new("/"), None).len(), 1);
+        assert_eq!(trozos(Path::new("/usr/share"), None)[1], ("usr".into(), "/usr".into()));
+        let v = trozos(Path::new("/run/media/x/pen/a"), Some((Path::new("/run/media/x/pen"), &"Mi pen".into())));
+        assert_eq!(v.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["", "Mi pen", "a"]);
     }
 
     #[test]

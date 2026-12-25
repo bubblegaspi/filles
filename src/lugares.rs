@@ -1,6 +1,7 @@
 //! Lo que hay en la barra de la izquierda: tus carpetas fijadas (las mismas que en Nautilus), los discos y la papelera.
 
 use crate::dibujos::Que;
+use crate::discos::{Disco, discos};
 use crate::idioma::t;
 use std::path::{Path, PathBuf};
 
@@ -10,6 +11,8 @@ pub struct Lugar {
     pub ruta: PathBuf,
     /// El del tema del escritorio, como en la cuadrícula.
     pub icono: Que,
+    /// Si es un disco. Sin montar, `ruta` es la del aparato, que solo sirve para distinguirlo.
+    pub disco: Option<Disco>,
 }
 
 pub fn casa() -> PathBuf {
@@ -95,23 +98,13 @@ fn fijadas(texto: &str) -> Vec<(String, PathBuf)> {
     texto.lines().filter_map(una).collect()
 }
 
-/// Los discos montados aparte del sistema.
-fn discos(montajes: &str) -> Vec<PathBuf> {
-    let sitio = |l: &str| Some(l.split(' ').nth(1)?.replace("\\040", " ").replace("\\134", "\\"));
-    let de_fuera = |r: &String| ["/run/media/", "/media/", "/mnt/"].iter().any(|p| r.starts_with(p)) || r == "/mnt";
-    montajes.lines().filter_map(sitio).filter(de_fuera).map(PathBuf::from).collect()
-}
-
-pub fn discos_montados() -> Vec<PathBuf> {
-    discos(&std::fs::read_to_string("/proc/self/mounts").unwrap_or_default())
-}
-
 /// Los grupos de la barra, de arriba abajo.
 pub fn lugares() -> Vec<Vec<Lugar>> {
     let nuevo = |nombre: &str, ruta: PathBuf, icono: &[&str]| Lugar {
         nombre: nombre.into(),
         ruta,
         icono: Que::icono(icono, true),
+        disco: None,
     };
     let suyas = del_usuario();
     let icono = |r: &Path| suyas.iter().find(|x| x.0 == r).map_or("folder", |x| x.1);
@@ -120,9 +113,10 @@ pub fn lugares() -> Vec<Vec<Lugar>> {
     let fijadas = fijadas(&texto).into_iter().filter(|(_, r)| r.is_dir());
     arriba.extend(fijadas.map(|(n, r)| nuevo(&n, r.clone(), &[icono(&r), "folder"])));
     let mut medio = vec![nuevo(t("Sistema", "System"), "/".into(), &["drive-harddisk"])];
-    medio.extend(discos_montados().into_iter().map(|r| {
-        let n = r.file_name().unwrap_or(r.as_os_str()).to_string_lossy().into_owned();
-        nuevo(&n, r, &["drive-removable-media", "drive-harddisk"])
+    medio.extend(discos().into_iter().filter_map(|d| {
+        let icono = if d.usb { "drive-removable-media" } else { "drive-harddisk" };
+        let ruta = d.montado.clone().or(d.aparato.clone())?;
+        Some(Lugar { disco: Some(d.clone()), ..nuevo(&d.nombre, ruta, &[icono, "drive-harddisk"]) })
     }));
     let llena = std::fs::read_dir(papelera()).is_ok_and(|mut d| d.next().is_some());
     let papelera = nuevo(
@@ -144,12 +138,6 @@ mod pruebas {
         assert_eq!(v[1], ("con espacio".into(), "/home/x/con espacio".into()));
         assert_eq!(v.len(), 2);
         assert_eq!(descifrar("100%"), Path::new("100%"));
-    }
-
-    #[test]
-    fn solo_los_discos_de_fuera() {
-        let v = discos("/dev/a / ext4 rw 0 0\nproc /proc proc rw 0 0\n/dev/b /run/media/x/Mi\\040disco ntfs3 rw 0 0\n");
-        assert_eq!(v, [PathBuf::from("/run/media/x/Mi disco")]);
     }
 
     #[test]

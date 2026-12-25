@@ -3,15 +3,17 @@
 use crate::ajustes::{Ajustes, FILAS, TAMANOS};
 use crate::animar::{Ecos, aparecer, mezcla, suave};
 use crate::arrastre::Arrastre;
+use crate::comprimidos::se_extrae;
 use crate::cristal::Cristal;
-use crate::cuadros::Cuadro;
+use crate::cuadros::{Cuadro, Que};
 use crate::dibujos::Dibujos;
+use crate::discos::{self, Disco};
 use crate::idioma::t;
 use crate::leer::{Entrada, Orden, Por};
 use crate::lugares::{self, Lugar};
 use crate::mandos::Menu;
 use crate::mirar::Mirador;
-use crate::ordenes::Obras;
+use crate::ordenes::{Obras, entre_comillas};
 use crate::pestana::Pestana;
 use crate::tema::{self, Vigia};
 use crate::texto::{fecha, peso};
@@ -23,7 +25,7 @@ use eframe::egui::{
 };
 use std::collections::HashSet;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -66,10 +68,14 @@ pub enum Accion {
     Vaciar,
     Renombrar,
     Nueva,
+    Extraer,
+    Comprimir,
     Deshacer,
     Rehacer,
     CopiarRuta,
     Opciones(Pos2),
+    Montar(Disco),
+    Quitar(Disco),
     Salir,
 }
 
@@ -84,6 +90,7 @@ pub struct App {
     pub lugares: Vec<Vec<Lugar>>,
     /// Lo que queda libre en el disco de la carpeta que se ve.
     pub libre: Option<u64>,
+    pub discos: Discos,
     mirador: Mirador,
     cambio: Arc<AtomicBool>,
     pub arrastre: Option<Arrastre>,
@@ -120,7 +127,98 @@ pub struct App {
     titulo: String,
 }
 
+/// Los que se están montando o quitando, y lo que va pasando con ellos.
+pub struct Discos {
+    /// Por la ruta que tienen en la barra.
+    pub ocupados: HashSet<PathBuf>,
+    cambio: Arc<AtomicBool>,
+    #[expect(clippy::type_complexity)]
+    hechos: (Sender<(Disco, Pedida, Hecho)>, Receiver<(Disco, Pedida, Hecho)>),
+}
+
+/// La pestaña y la carpeta desde donde se pidió montar uno.
+type Pedida = Option<(u64, PathBuf)>;
+
+enum Hecho {
+    Montado(Result<PathBuf, String>),
+    Quitado(Result<bool, String>),
+}
+
+impl Discos {
+    fn nuevos(ctx: &Context) -> Self {
+        let cambio = Arc::new(AtomicBool::new(false));
+        let (suyo, ctx) = (cambio.clone(), ctx.clone());
+        discos::vigilar(move || {
+            suyo.store(true, Relaxed);
+            ctx.request_repaint();
+        });
+        Self { ocupados: HashSet::new(), cambio, hechos: channel() }
+    }
+}
+
 impl App {
+    /// Monta o quita un disco en otro hilo: puede tener que esperar a la contraseña.
+    fn con_disco(&mut self, ctx: &Context, d: Disco, montar: bool) {
+        let Some(ruta) = d.montado.clone().or(d.aparato.clone()) else { return };
+        if !montar && self.tareas().any(|x| x.toca(&ruta)) {
+            return self
+                .avisar(t("Espera: aún se está copiando algo ahí", "Wait: something is still being copied there"));
+        }
+        if !self.discos.ocupados.insert(ruta) {
+            return;
+        }
+        let desde = montar.then(|| (self.p().id, self.p().ruta.clone()));
+        let (mandar, ctx) = (self.discos.hechos.0.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let r = if montar { Hecho::Montado(discos::montar(&d)) } else { Hecho::Quitado(discos::quitar(&d)) };
+            _ = mandar.send((d, desde, r));
+            ctx.request_repaint();
+        });
+    }
+
+    fn atender_discos(&mut self, ctx: &Context) {
+        if self.discos.cambio.swap(false, Relaxed) {
+            self.lugares = lugares::lugares();
+        }
+        while let Ok((d, desde, r)) = self.discos.hechos.1.try_recv() {
+            self.discos.ocupados.retain(|r| Some(r) != d.montado.as_ref() && Some(r) != d.aparato.as_ref());
+            self.lugares = lugares::lugares();
+            let que = entre_comillas(Path::new(&d.nombre));
+            let mal = |de: &str, por: String| if por.is_empty() { String::new() } else { format!("{de} {que}: {por}") };
+            let texto = match r {
+                Hecho::Montado(Ok(en)) => {
+                    // Si mientras tanto se fue a otra parte, no se le mueve de ahí.
+                    if desde == Some((self.p().id, self.p().ruta.clone())) {
+                        self.hacer(ctx, Accion::Ir(en));
+                        continue;
+                    }
+                    format!("{que} {}", t("ya está montado", "is mounted"))
+                }
+                Hecho::Montado(Err(por)) => mal(t("No se pudo montar", "Could not mount"), por),
+                Hecho::Quitado(Err(por)) => mal(t("No se pudo quitar", "Could not remove"), por),
+                Hecho::Quitado(Ok(apagado)) => {
+                    self.salir_de(ctx, d.montado.as_deref());
+                    let como = match apagado {
+                        true => t("ya se puede desenchufar", "can be unplugged now"),
+                        false => t("desmontado", "unmounted"),
+                    };
+                    format!("{que} {como}")
+                }
+            };
+            if !texto.is_empty() {
+                self.avisar(texto);
+            }
+        }
+    }
+
+    /// Las pestañas que estaban en un disco que ya no está vuelven al inicio.
+    fn salir_de(&mut self, ctx: &Context, disco: Option<&Path>) {
+        let Some(disco) = disco else { return };
+        let dentro = |p: &Pestana| p.ruta.starts_with(disco);
+        self.pestanas.iter_mut().filter(|p| dentro(p)).for_each(|p| p.ir(lugares::casa()));
+        self.llegar(ctx);
+    }
+
     pub fn nueva(abrir: Vec<(PathBuf, Option<PathBuf>)>, cc: &eframe::CreationContext) -> Self {
         let ctx = &cc.egui_ctx;
         tema::preparar(ctx);
@@ -148,6 +246,7 @@ impl App {
             dibujos: Dibujos::nuevos(ctx),
             lugares: lugares::lugares(),
             libre: None,
+            discos: Discos::nuevos(ctx),
             mirador,
             cambio,
             arrastre,
@@ -328,6 +427,8 @@ impl App {
             Accion::Vaciar => self.vaciar(),
             Accion::Renombrar => self.pedir_nombre(false),
             Accion::Nueva => self.pedir_nombre(true),
+            Accion::Extraer => self.extraer(ctx),
+            Accion::Comprimir => self.pedir_comprimir(),
             Accion::Deshacer => self.deshacer(ctx, false),
             Accion::Rehacer => self.deshacer(ctx, true),
             Accion::CopiarRuta => {
@@ -343,6 +444,8 @@ impl App {
                 });
                 ctx.copy_text(v.join("\n"));
             }
+            Accion::Montar(d) => self.con_disco(ctx, d, true),
+            Accion::Quitar(d) => self.con_disco(ctx, d, false),
             Accion::Opciones(en) => self.menu = Some(Menu::opciones(en)),
             Accion::Salir => {
                 if self.menu.is_some() || self.escribiendo.is_some() {
@@ -362,6 +465,11 @@ impl App {
             return self.avisar(t("Son demasiados para abrirlos a la vez", "That is too many to open at once"));
         }
         let (carpetas, archivos): (Vec<_>, Vec<_>) = v.into_iter().partition(|e| e.carpeta);
+        // Un comprimido se abre sacando lo que tiene.
+        let (comprimidos, archivos): (Vec<_>, Vec<_>) = archivos.into_iter().partition(|e| se_extrae(&e.nombre));
+        if !comprimidos.is_empty() {
+            self.extraer(ctx);
+        }
         for a in archivos {
             self.lanzar(ctx, &a);
         }
@@ -605,7 +713,7 @@ impl App {
                 if e.carpeta && self.obras.encima.is_some() {
                     self.obras.destinos.push((r.intersect(zona), Some(e.ruta.clone())));
                 }
-                if let Some(Cuadro::Nombre { que: Some(q), junto, .. }) = &mut self.obras.cuadro
+                if let Some(Cuadro::Nombre { que: Que::Cambiar(q), junto, .. }) = &mut self.obras.cuadro
                     && *q == e.ruta
                 {
                     // En la lista, debajo del nombre y no en medio de la fila.
@@ -984,6 +1092,7 @@ impl eframe::App for App {
             let avisar = repintar(&ctx);
             self.p().pedir(avisar);
         }
+        self.atender_discos(&ctx);
         while let Ok(a) = self.avisos.1.try_recv() {
             self.avisar(a);
         }
