@@ -24,6 +24,8 @@ rustix = { version = "1", features = ["event", "fs", "pipe", "process"] }
 serde_json = "1"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
+# Para el «mostrar en la carpeta» que piden los navegadores.
+zbus = { version = "6.8", default-features = false, features = ["default-rt", "service"] }
 
 [profile.release]
 incremental = true

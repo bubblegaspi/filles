@@ -14,17 +14,20 @@ Copia, mueve, cambia nombres y borra, y todo se deshace con Ctrl+Z. Sus reglas:
 - Lo que se está copiando tiene un nombre oculto (`.filles-….parte`) hasta que está entero: si se corta, no queda nada
   que parezca acabado.
 - Al mover entre discos, el original se quita cuando la copia ya está escrita, y solo si no cambió mientras tanto.
-
 - Un comprimido se saca entero o no se saca, siempre en un sitio nuevo.
 
 Los discos sin montar salen apagados en la barra: un clic los monta y entra, y el botón de expulsar los quita. Un doble
 clic en un comprimido lo saca al lado; al comprimir, el final del nombre dice el formato (`.zip`, `.7z`, `.tar.zst`…).
 
-Lo que viene: la vista rápida con Espacio.
+Espacio enseña en grande lo elegido sin abrir ningún programa: fotos, GIF, vídeos, música, la primera página de un PDF,
+textos y lo que hay dentro de una carpeta o un comprimido. Con ella abierta, las flechas pasan a lo siguiente.
 
 | Tecla | Ratón | Qué hace |
 | --- | --- | --- |
 | Intro | doble clic | abrir |
+| Espacio | | vista rápida; Espacio o Esc la cierran |
+| | rueda, arrastrar, doble clic | en una foto de la vista rápida: acercar, mover, tamaño real |
+| M | clic en el vídeo | en la vista rápida: sin sonido; pausar |
 | Ctrl+Intro | clic del medio en una carpeta | abrirla en otra pestaña |
 | escribir, Ctrl+F | lupa | buscar aquí y en las subcarpetas |
 | Ctrl+L | clic en la ruta | escribir una ruta; el tabulador la completa |
@@ -52,9 +55,11 @@ El orden se recuerda para cada carpeta; la vista y los tamaños, para todas.
 ## Instalar
 
 Hace falta [Rust](https://rustup.rs). Para los comprimidos, `bsdtar` (libarchive), y `7zip` si son 7z o rar con
-contraseña; para montar discos, `udisks2`. Para las miniaturas de vídeo y las portadas, `ffmpeg`; para las de PDF, `poppler`.
+contraseña; para montar discos, `udisks2`. Para ver vídeos y oír música en la vista rápida,
+`mpv` (libmpv). Para las miniaturas de vídeo y las portadas, `ffmpeg`; para las de PDF, `poppler`.
 
     recursos/instalar.sh             # programa, icono y entrada en el menú, para tu usuario
+    recursos/instalar.sh --predeterminado   # además, abre las carpetas de los demás programas
     recursos/instalar.sh --quitar
 
 ## Por dentro
@@ -68,14 +73,17 @@ contraseña; para montar discos, `udisks2`. Para las miniaturas de vídeo y las 
 - `ordenes.rs`: qué se hace con lo elegido, lo pegado y lo soltado. `cuadros.rs`: las preguntas, los avisos y el avance.
 - `discos.rs`: qué discos hay, según udev, y montarlos con udisks. `comprimidos.rs`: cómo se llama a `bsdtar`.
 - `programas.rs`: los programas instalados y cuál abre cada tipo. `fichas.rs`: los cuadros de «Abrir con» y propiedades.
+- `vistazo.rs`: la vista rápida. Dos hilos leen lo que se ve y las fotos de los lados. `vista.rs`: el zoom. `video.rs`: vídeo
+  y sonido con libmpv.
+- `servicio.rs`: contesta por D-Bus al «mostrar en la carpeta» de los navegadores. Lo arranca el sistema y se va solo.
 - `animar.rs`: los cambios de color y lo que aparece y se va.
 - `arrastre.rs`: arrastrar y el portapapeles en Wayland, que la librería de ventanas no sabe.
 - `lugares.rs`: la barra lateral. Las carpetas fijadas son las de `~/.config/gtk-3.0/bookmarks`, las de Nautilus.
 - `app.rs`: la ventana, el teclado y los archivos. `mandos.rs`: lo de alrededor. `cristal.rs`: el desenfoque.
 - `tema.rs`: usa los colores de `~/.cache/osd-theme/colors.json` si existe.
 
-Los textos salen en español o en inglés según el idioma del sistema. Comparte `cristal.rs`, `idioma.rs`, `imagen.rs` y
-`tema.rs` con Peekles.
+Los textos salen en español o en inglés según el idioma del sistema. Comparte `cristal.rs`, `idioma.rs`, `imagen.rs`,
+`tema.rs`, `video.rs` y `vista.rs` con Peekles.
 
     cargo test --release
 

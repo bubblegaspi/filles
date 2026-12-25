@@ -20,6 +20,7 @@ mod ordenes;
 mod papelera;
 mod pestana;
 mod programas;
+mod servicio;
 mod tareas;
 mod tema;
 mod temas;
@@ -42,18 +43,28 @@ fn ruta(a: &std::ffi::OsStr) -> PathBuf {
 
 fn main() -> eframe::Result {
     let mut rutas: Vec<PathBuf> = vec![];
+    let mut mostrar = false;
     for a in std::env::args_os().skip(1) {
         match a.to_str() {
             Some("--version") => {
                 println!("filles {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
+            // Abre donde está cada cosa, y la elige: también las carpetas.
+            Some("--mostrar") => mostrar = true,
+            Some("--servicio") => {
+                if let Err(e) = servicio::atender() {
+                    eprintln!("filles: {e}");
+                    std::process::exit(1);
+                }
+                return Ok(());
+            }
             Some(x) if x.starts_with("--") => {
                 println!(
                     "{}",
                     t(
-                        "filles [<carpeta> | <archivo>]...\n\nCada carpeta se abre en una pestaña; un archivo, en la suya. Sin nada, tu carpeta personal.",
-                        "filles [<folder> | <file>]...\n\nEach folder opens in a tab, and a file in its own folder. With nothing, your home folder.",
+                        "filles [--mostrar] [<carpeta> | <archivo>]...\n\nCada carpeta se abre en una pestaña; un archivo, en la suya. Con --mostrar, las carpetas también se eligen en vez de abrirse. Sin nada, tu carpeta personal.",
+                        "filles [--mostrar] [<folder> | <file>]...\n\nEach folder opens in a tab, and a file in its own folder. With --mostrar, folders are selected too instead of opened. With nothing, your home folder.",
                     )
                 );
                 return Ok(());
@@ -65,7 +76,7 @@ fn main() -> eframe::Result {
         rutas.push(lugares::casa());
     }
     let abrir = rutas.into_iter().map(|r| match r.parent().map(Path::to_owned) {
-        Some(d) if r.exists() && !r.is_dir() => (d, Some(r)),
+        Some(d) if mostrar || r.exists() && !r.is_dir() => (d, Some(r)),
         _ => (r, None),
     });
     let abrir = abrir.collect();
