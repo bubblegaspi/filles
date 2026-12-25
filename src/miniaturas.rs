@@ -82,7 +82,10 @@ pub fn hacer(ruta: &Path, tipo: &str, fecha: Option<SystemTime>, lado: usize) ->
         return Some((a_medida(i, lado), dura));
     }
     let entera = match tipo.split('/').next() {
-        Some("image") => std::panic::catch_unwind(|| imagen::leer(ruta)).ok()?.ok()?,
+        Some("image") => {
+            let leer = || imagen::leer_chica(ruta, grande).map_or_else(|| imagen::leer(ruta), Ok);
+            std::panic::catch_unwind(leer).ok()?.ok()?
+        }
         Some("video") => {
             let con = "thumbnail=40,";
             cuadro(ruta, &["-ss", "4"], con, grande).or_else(|| cuadro(ruta, &[], "", grande))?

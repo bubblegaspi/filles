@@ -26,6 +26,7 @@ wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
 # Para el «mostrar en la carpeta» que piden los navegadores.
 zbus = { version = "6.8", default-features = false, features = ["default-rt", "service"] }
+jpeg-decoder = { version = "0.3.2", default-features = false }
 
 [profile.release]
 incremental = true

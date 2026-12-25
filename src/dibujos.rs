@@ -12,7 +12,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::SystemTime;
 
-const HILOS: usize = 4;
+/// Dos de cada tres núcleos: leer muchas fotos nuevas es lo que más tarda, y el escritorio tiene que seguir suelto.
+fn hilos() -> usize {
+    static N: OnceLock<usize> = OnceLock::new();
+    *N.get_or_init(|| (std::thread::available_parallelism().map_or(4, |n| n.get()) * 2 / 3).clamp(2, 8))
+}
+
 /// Lo que se guarda por si se vuelve atrás, en píxeles (4 bytes cada uno).
 const GUARDADOS: usize = 24_000_000;
 
@@ -76,8 +81,8 @@ fn abrir(m: &Mutex<Comun>) -> MutexGuard<'_, Comun> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Leer el tema tarda unos milisegundos: lo hace el primer hilo que lo necesita.
-fn tema() -> &'static Tema {
+/// El tema de iconos. Tarda unos milisegundos: se pide ya al arrancar, en otro hilo.
+pub fn tema() -> &'static Tema {
     static T: OnceLock<Tema> = OnceLock::new();
     T.get_or_init(Tema::del_escritorio)
 }
@@ -94,11 +99,10 @@ fn de_programa(nombre: &str) -> Option<&Path> {
 impl Dibujos {
     pub fn nuevos(ctx: &Context) -> Self {
         let comun: Compartido = Arc::default();
-        for _ in 0..HILOS {
+        for _ in 0..hilos() {
             let (comun, ctx) = (comun.clone(), ctx.clone());
             std::thread::spawn(move || trabajar(&comun, &ctx));
         }
-        std::thread::spawn(tema);
         Self { comun, listos: HashMap::new(), quiero: vec![], iconos: HashMap::new(), cuadro: 0 }
     }
 
@@ -220,7 +224,7 @@ fn trabajar((comun, hay): &(Mutex<Comun>, Condvar), ctx: &Context) {
     let mut c = abrir(comun);
     loop {
         // Las carpetas nunca ocupan todos los hilos: que lo que se vea después no tenga que esperarlas.
-        let bastan = c.ocupados.iter().filter(|q| lenta(q)).count() >= HILOS / 2;
+        let bastan = c.ocupados.iter().filter(|q| lenta(q)).count() >= hilos() / 2;
         let libre = |q: &Que| !c.ocupados.contains(q) && !(bastan && lenta(q));
         let Some((que, lado)) = c.quiero.iter().find(|(q, _)| libre(q)).cloned() else {
             c = hay.wait(c).unwrap_or_else(|e| e.into_inner());

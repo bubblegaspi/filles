@@ -5,10 +5,35 @@ use crate::leer::{Buscador, Busqueda, Entrada, Orden, Por, leer, ordenar};
 use crate::texto::Epocas;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::JoinHandle;
+use std::time::{Instant, SystemTime};
 
 pub type Lectura = Result<Vec<Arc<Entrada>>, String>;
+
+/// La primera carpeta, que se empieza a leer mientras se crea la ventana, y su fecha de antes de leerla.
+static ADELANTO: Mutex<Option<Adelanto>> = Mutex::new(None);
+type Adelanto = (PathBuf, Option<SystemTime>, JoinHandle<Lectura>);
+
+fn fecha(r: &Path) -> Option<SystemTime> {
+    std::fs::metadata(r).and_then(|m| m.modified()).ok()
+}
+
+pub fn adelantar(ruta: PathBuf) {
+    let (antes, suya) = (fecha(&ruta), ruta.clone());
+    let hilo = std::thread::spawn(move || leer(&suya));
+    *ADELANTO.lock().unwrap_or_else(|e| e.into_inner()) = Some((ruta, antes, hilo));
+}
+
+/// Lo adelantado, si es de esa carpeta y no ha cambiado desde entonces.
+fn adelantada(ruta: &Path) -> Option<Lectura> {
+    let (suya, antes, hilo) = {
+        let mut a = ADELANTO.lock().unwrap_or_else(|e| e.into_inner());
+        a.take_if(|a| a.0 == ruta)?
+    };
+    let l = hilo.join().ok()?;
+    (fecha(&suya) == antes).then_some(l)
+}
 
 /// El primero de los suyos en la vista, y su nombre.
 pub type Grupo = (usize, String);
@@ -63,7 +88,7 @@ pub struct Pestana {
     pub seguir_foco: bool,
     /// Lo que se elige cuando esté leída.
     al_llegar: Vec<PathBuf>,
-    lectura: Option<mpsc::Receiver<(PathBuf, Lectura)>>,
+    lectura: Option<(PathBuf, mpsc::Receiver<Lectura>)>,
 }
 
 impl Pestana {
@@ -108,20 +133,25 @@ impl Pestana {
         let (mandar, recibir) = mpsc::channel();
         let ruta = self.ruta.clone();
         std::thread::spawn(move || {
-            let l = leer(&ruta);
-            _ = mandar.send((ruta, l));
+            let l = adelantada(&ruta).unwrap_or_else(|| leer(&ruta));
+            _ = mandar.send(l);
             avisar();
         });
-        self.lectura = Some(recibir);
+        self.lectura = Some((self.ruta.clone(), recibir));
+    }
+
+    /// Se acaba de abrir y ya se está leyendo.
+    pub fn empezada(&self) -> bool {
+        self.vez == 0 && self.lectura.as_ref().is_some_and(|x| x.0 == self.ruta)
     }
 
     /// Recoge lo que haya llegado.
     pub fn recoger(&mut self, orden: Orden, ocultas: bool) {
-        if let Some((ruta, l)) = self.lectura.as_ref().and_then(|r| r.try_recv().ok()) {
-            self.lectura = None;
-            if ruta == self.ruta {
-                self.llego(l, orden, ocultas);
-            }
+        if let Some(l) = self.lectura.as_ref().and_then(|x| x.1.try_recv().ok())
+            && let Some((ruta, _)) = self.lectura.take()
+            && ruta == self.ruta
+        {
+            self.llego(l, orden, ocultas);
         }
         let Some((nuevas, sigue)) = self.buscador.as_ref().map(Buscador::recoger) else { return };
         if !nuevas.is_empty() {
@@ -420,6 +450,33 @@ mod pruebas {
         p.ir(d.clone());
         p.llego(leer(&p.ruta), Orden::default(), false);
         assert_eq!(elegidas(&p), ["x"]);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn lo_adelantado_solo_vale_si_no_ha_cambiado() {
+        let d = con("adelanto", &["a"]);
+        let nombres = |l: Option<Lectura>| l.map(|l| l.unwrap().len());
+        adelantar(d.clone());
+        assert_eq!(nombres(adelantada(Path::new("/"))), None);
+        assert_eq!(nombres(adelantada(&d)), Some(1));
+        assert_eq!(nombres(adelantada(&d)), None);
+        adelantar(d.clone());
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        std::fs::write(d.join("b"), "").unwrap();
+        assert_eq!(nombres(adelantada(&d)), None);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn ir_a_otra_carpeta_antes_de_leer_la_primera() {
+        let d = con("prisa", &["a", "b/c"]);
+        let mut p = Pestana::nueva(1, d.clone(), None);
+        p.pedir(|| {});
+        assert!(p.empezada());
+        p.ir(d.join("b"));
+        // Lo que se está leyendo es lo de antes: hay que volver a pedir.
+        assert!(!p.empezada());
         std::fs::remove_dir_all(d).unwrap();
     }
 }

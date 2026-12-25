@@ -328,8 +328,10 @@ impl App {
         (self.escribiendo, self.menu, self.recuadro) = (None, None, None);
         let p = &mut self.pestanas[self.cual];
         p.poner_desplaz.get_or_insert(p.desplaz);
-        p.pedir(repintar(ctx));
         self.mirador.poner(&p.ruta);
+        if !p.empezada() {
+            p.pedir(repintar(ctx));
+        }
         self.libre = lugares::espacio(&p.ruta).map(|e| e.0);
     }
 

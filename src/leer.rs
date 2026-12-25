@@ -88,6 +88,7 @@ fn leer_papelera() -> Vec<Arc<Entrada>> {
     papelera::Papelera::del_usuario().todo().into_par_iter().with_min_len(64).map(una).collect()
 }
 
+/// Sin orden ninguno.
 pub fn leer(carpeta: &Path) -> Result<Vec<Arc<Entrada>>, String> {
     if carpeta == crate::lugares::papelera() {
         return Ok(leer_papelera());

@@ -4,7 +4,10 @@ use crate::idioma::t;
 use eframe::egui::{Color32, ColorImage};
 use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer, images::Image, images::ImageRef};
 use image::codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder};
-use image::{AnimationDecoder, DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader, metadata::Orientation};
+use image::{
+    AnimationDecoder, DynamicImage, Frame, GrayImage, ImageDecoder, ImageFormat, ImageReader, RgbImage,
+    metadata::Orientation,
+};
 use moxcms::{ColorProfile, Layout, TransformOptions};
 use rayon::prelude::*;
 use std::fs::File;
@@ -60,13 +63,43 @@ pub fn leer(ruta: &Path) -> Result<ColorImage, String> {
     let giro = dec.orientation().unwrap_or(Orientation::NoTransforms);
     let perfil = dec.icc_profile().ok().flatten();
     let gris = !dec.color_type().has_color();
-    let mut img = DynamicImage::from_decoder(dec).map_err(danada)?;
+    let img = DynamicImage::from_decoder(dec).map_err(danada)?;
+    Ok(derecha(img, giro, perfil.filter(|_| !gris)))
+}
+
+/// Con el giro y los colores que pide el archivo.
+fn derecha(mut img: DynamicImage, giro: Orientation, perfil: Option<Vec<u8>>) -> ColorImage {
     img.apply_orientation(giro);
     let mut img = img.into_rgba8();
-    if let Some(p) = perfil.filter(|_| !gris) {
+    if let Some(p) = perfil {
         a_srgb(&mut img, &p);
     }
-    Ok(pixeles([img.width() as usize, img.height() as usize], img.as_raw()))
+    pixeles([img.width() as usize, img.height() as usize], img.as_raw())
+}
+
+/// Una foto ya reducida al leerla, y al menos el doble de grande que `lado` para que quede nítida. Es mucho más rápido que
+/// leerla entera. `None` si no es un JPEG grande corriente: entonces hay que leerla como todas.
+pub fn leer_chica(ruta: &Path, lado: usize) -> Option<ColorImage> {
+    let mut f = abrir(ruta).ok()?;
+    if formato(&mut f)? != ImageFormat::Jpeg {
+        return None;
+    }
+    let mut dec = ImageReader::with_format(f, ImageFormat::Jpeg).into_decoder().ok()?;
+    let (w, h) = dec.dimensions();
+    let parte = [8, 4, 2].into_iter().find(|n| w.max(h) / n >= 2 * lado as u32)?;
+    let giro = dec.orientation().unwrap_or(Orientation::NoTransforms);
+    let perfil = dec.icc_profile().ok().flatten();
+    drop(dec);
+    let mut dec = jpeg_decoder::Decoder::new(abrir(ruta).ok()?);
+    let quiero = [w, h].map(|v| u16::try_from(v.div_ceil(parte)).ok());
+    let (w, h) = dec.scale(quiero[0]?, quiero[1]?).ok()?;
+    let v = dec.decode().ok()?;
+    let (w, h) = (w.into(), h.into());
+    match dec.info()?.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => Some(derecha(RgbImage::from_raw(w, h, v)?.into(), giro, perfil)),
+        jpeg_decoder::PixelFormat::L8 => Some(derecha(GrayImage::from_raw(w, h, v)?.into(), giro, None)),
+        _ => None,
+    }
 }
 
 pub fn pixeles(size: [usize; 2], rgba: &[u8]) -> ColorImage {
@@ -171,6 +204,24 @@ mod pruebas {
 
     fn archivo(nombre: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("filles-{}-{nombre}", std::process::id()))
+    }
+
+    #[test]
+    fn una_foto_grande_se_reduce_al_leerla() {
+        let r = archivo("grande.jpg");
+        // Un degradado: si se moviera o se girara, se notaría.
+        let i = image::RgbImage::from_fn(1601, 1000, |x, y| image::Rgb([(x / 8) as u8, (y / 4) as u8, 90]));
+        i.save(&r).unwrap();
+        let chica = leer_chica(&r, 100).unwrap();
+        assert_eq!(chica.resolution(), [201, 125]);
+        let entera = reducir(&leer(&r).unwrap(), [201, 125]).unwrap();
+        let lejos = |a: Color32, b: Color32| (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap();
+        assert!((chica.pixels().iter().zip(entera.pixels())).all(|(a, b)| lejos(*a, *b) <= 6));
+        // Si ya es pequeña no se gana nada.
+        assert!(leer_chica(&r, 500).is_none());
+        i.save_with_format(&r, ImageFormat::Png).unwrap();
+        assert!(leer_chica(&r, 100).is_none());
+        std::fs::remove_file(r).unwrap();
     }
 
     #[test]

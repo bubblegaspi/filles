@@ -81,7 +81,10 @@ fn main() -> eframe::Result {
         Some(d) if mostrar || r.exists() && !r.is_dir() => (d, Some(r)),
         _ => (r, None),
     });
-    let abrir = abrir.collect();
+    let abrir: Vec<_> = abrir.collect();
+    // Crear la ventana es casi todo lo que se tarda en abrir: lo demás se va haciendo a la vez.
+    pestana::adelantar(abrir[0].0.clone());
+    std::thread::spawn(dibujos::tema);
     let opciones = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title("Filles")
