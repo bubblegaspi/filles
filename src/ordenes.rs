@@ -476,7 +476,7 @@ impl App {
         self.p().senalar(devueltas.into_iter().filter(|r| r.parent() == Some(&aqui)).collect());
         self.p().pedir(repintar(ctx));
         self.lugares = lugares::lugares();
-        self.libre = rustix::fs::statvfs(&aqui).ok().map(|s| s.f_bavail * s.f_frsize);
+        self.libre = lugares::espacio(&aqui).map(|e| e.0);
     }
 
     fn fallaron(&mut self, v: Vec<(PathBuf, String)>) {

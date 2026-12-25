@@ -13,6 +13,21 @@ pub struct Lugar {
     pub icono: Que,
     /// Si es un disco. Sin montar, `ruta` es la del aparato, que solo sirve para distinguirlo.
     pub disco: Option<Disco>,
+    /// Lo que queda libre y lo que cabe, si es un disco montado.
+    pub cabe: Option<(u64, u64)>,
+}
+
+/// Lo que queda libre y lo que cabe en el disco de una carpeta.
+pub fn espacio(ruta: &Path) -> Option<(u64, u64)> {
+    let s = rustix::fs::statvfs(ruta).ok()?;
+    (s.f_blocks > 0).then(|| (s.f_bavail * s.f_frsize, s.f_blocks * s.f_frsize))
+}
+
+/// Cuál de esos sitios es la carpeta que se ve o, si no es ninguno, el más cercano de los que la tienen dentro.
+pub fn cercano<'a>(sitios: impl Iterator<Item = &'a Path>, aqui: &Path) -> Option<usize> {
+    let dentro = sitios.enumerate().filter(|(_, r)| aqui.starts_with(r));
+    // Si hay dos iguales, el de más arriba.
+    dentro.min_by_key(|(_, r)| std::cmp::Reverse(r.components().count())).map(|x| x.0)
 }
 
 pub fn casa() -> PathBuf {
@@ -105,6 +120,7 @@ pub fn lugares() -> Vec<Vec<Lugar>> {
         ruta,
         icono: Que::icono(icono, true),
         disco: None,
+        cabe: None,
     };
     let suyas = del_usuario();
     let icono = |r: &Path| suyas.iter().find(|x| x.0 == r).map_or("folder", |x| x.1);
@@ -112,11 +128,14 @@ pub fn lugares() -> Vec<Vec<Lugar>> {
     let texto = std::fs::read_to_string(config().join("gtk-3.0/bookmarks")).unwrap_or_default();
     let fijadas = fijadas(&texto).into_iter().filter(|(_, r)| r.is_dir());
     arriba.extend(fijadas.map(|(n, r)| nuevo(&n, r.clone(), &[icono(&r), "folder"])));
-    let mut medio = vec![nuevo(t("Sistema", "System"), "/".into(), &["drive-harddisk"])];
+    let sistema = nuevo(t("Sistema", "System"), "/".into(), &["drive-harddisk"]);
+    let mut medio = vec![Lugar { cabe: espacio(Path::new("/")), ..sistema }];
     medio.extend(discos().into_iter().filter_map(|d| {
         let icono = if d.usb { "drive-removable-media" } else { "drive-harddisk" };
         let ruta = d.montado.clone().or(d.aparato.clone())?;
-        Some(Lugar { disco: Some(d.clone()), ..nuevo(&d.nombre, ruta, &[icono, "drive-harddisk"]) })
+        // Una carpeta de red puede tardar en contestar, y esto se mira al dibujar.
+        let cabe = d.montado.as_deref().filter(|_| d.aparato.is_some()).and_then(espacio);
+        Some(Lugar { disco: Some(d.clone()), cabe, ..nuevo(&d.nombre, ruta, &[icono, "drive-harddisk"]) })
     }));
     let llena = std::fs::read_dir(papelera()).is_ok_and(|mut d| d.next().is_some());
     let papelera = nuevo(
@@ -138,6 +157,16 @@ mod pruebas {
         assert_eq!(v[1], ("con espacio".into(), "/home/x/con espacio".into()));
         assert_eq!(v.len(), 2);
         assert_eq!(descifrar("100%"), Path::new("100%"));
+    }
+
+    #[test]
+    fn se_sabe_cual_es_el_sitio_mas_cercano() {
+        let v = ["/home/x", "/home/x/Fotos", "/home/x/Fotos", "/", "/mnt/otro"];
+        let de = |r: &str| cercano(v.iter().map(Path::new), Path::new(r));
+        assert_eq!(de("/home/x/Fotos/2026/mar"), Some(1));
+        assert_eq!(de("/home/x/Fotos de antes"), Some(0));
+        assert_eq!((de("/usr"), de("/mnt/otro")), (Some(3), Some(4)));
+        assert_eq!(cercano(std::iter::empty(), Path::new("/")), None);
     }
 
     #[test]

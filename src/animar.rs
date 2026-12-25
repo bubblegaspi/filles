@@ -7,6 +7,8 @@ use std::collections::HashMap;
 const COLOR: f32 = 0.13;
 /// Lo que tarda algo en aparecer.
 const LLEGAR: f32 = 0.15;
+/// Lo que tarda algo en cambiar de sitio.
+const DESLIZAR: f32 = 0.2;
 /// Y en irse, que es menos: ya no interesa.
 const IRSE: f32 = 0.11;
 
@@ -40,6 +42,20 @@ pub fn llegado(ctx: &Context, desde: f64) -> f32 {
         ctx.request_repaint();
     }
     cubic_out(va)
+}
+
+/// Un número que cambia de sitio sin saltos: sale deprisa y llega despacio. La primera vez ya está en él.
+pub fn deslizar(ctx: &Context, id: Id, a: f32) -> f32 {
+    let ahora = ctx.input(|i| i.time);
+    let (de, hasta, desde) = ctx.data(|d| d.get_temp::<(f32, f32, f64)>(id)).unwrap_or((a, a, 0.0));
+    let va = ((ahora - desde) as f32 / DESLIZAR).clamp(0.0, 1.0);
+    let aqui = de + (hasta - de) * cubic_out(va);
+    let sigue = if hasta != a { (aqui, a, ahora) } else { (de, hasta, desde) };
+    ctx.data_mut(|d| d.insert_temp(id, sigue));
+    if hasta != a || va < 1.0 {
+        ctx.request_repaint();
+    }
+    aqui
 }
 
 /// Los menús y los cuadros que se acaban de cerrar: se vuelve a dibujar lo último que se vio, cada vez más tenue.
@@ -86,4 +102,27 @@ fn sin_desenfoque(f: &ClippedShape) -> Option<ClippedShape> {
         s => s.clone(),
     };
     Some(ClippedShape { shape, ..f.clone() })
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+    use eframe::egui::RawInput;
+
+    #[test]
+    fn lo_que_se_desliza_sale_de_donde_estaba_y_llega() {
+        let ctx = Context::default();
+        let en = |time: f64, a: f32| {
+            let mut v = 0.0;
+            let i = RawInput { time: Some(time), ..RawInput::default() };
+            _ = ctx.run_ui(i, |ui| v = deslizar(ui.ctx(), Id::unique("x"), a));
+            v
+        };
+        assert_eq!((en(1.0, 10.0), en(1.1, 50.0)), (10.0, 10.0));
+        let medio = en(1.15, 50.0);
+        assert!(medio > 30.0 && medio < 50.0);
+        // A medio camino cambia de idea: sigue desde donde va.
+        assert_eq!(en(1.15, 0.0), medio);
+        assert_eq!(en(2.0, 0.0), 0.0);
+    }
 }

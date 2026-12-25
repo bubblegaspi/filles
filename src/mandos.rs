@@ -1,13 +1,13 @@
 //! Lo que rodea a los archivos: la barra de la izquierda, la cabecera, los menús y los avisos.
 
 use crate::ajustes::{FILAS, TAMANOS};
-use crate::animar::{aparecer, llegado, mezcla, suave};
+use crate::animar::{aparecer, deslizar, llegado, mezcla, suave};
 use crate::app::{Accion, App, columnas};
 use crate::comprimidos::se_extrae;
 use crate::iconos::{Icono, dibujar};
 use crate::idioma::t;
 use crate::leer::Por;
-use crate::lugares::{Lugar, casa, papelera};
+use crate::lugares::{Lugar, casa, cercano, papelera};
 use crate::ordenes::en_papelera;
 use crate::texto::peso;
 use eframe::egui::{
@@ -187,6 +187,9 @@ impl App {
         let mut hacer = None;
         let mut y = zona.top() + MARGEN + 2.0;
         let aqui = self.p().ruta.clone();
+        // Dentro de una de estas carpetas, se marca ella, más suave.
+        let cual = cercano(self.lugares.iter().flatten().map(|l| l.ruta.as_path()), &aqui);
+        let (mut va, marca) = (0, p.add(Shape::Noop));
         let lado = (ICONO * ui.ctx().pixels_per_point()).round();
         for (n, grupo) in self.lugares.clone().iter().enumerate() {
             if n > 0 {
@@ -198,15 +201,21 @@ impl App {
                 y += 13.0;
             }
             for l in grupo {
-                let r = Rect::from_min_size(pos2(zona.left() + 8.0, y), vec2(zona.width() - 16.0, 33.0));
-                y += 34.0;
+                let alto = if l.cabe.is_some() { 42.0 } else { 33.0 };
+                let r = Rect::from_min_size(pos2(zona.left() + 8.0, y), vec2(zona.width() - 16.0, alto));
+                y += alto + 1.0;
                 let sin_montar = l.disco.as_ref().is_some_and(|d| d.montado.is_none());
                 let ocupado = self.discos.ocupados.contains(&l.ruta);
                 self.obras.destinos.push((r, (!sin_montar).then(|| l.ruta.clone())));
                 let resp = ui.interact(r, ui.scope_id().with(&l.ruta), Sense::click());
-                let este = l.ruta == aqui;
-                let aqui = suave(ui.ctx(), resp.id.with("aquí"), este);
-                p.rect_filled(r, 8.0, tema.acento.gamma_multiply(0.18 * aqui));
+                if cual == Some(va) {
+                    let de = |que: &str, a: f32| deslizar(ui.ctx(), Id::unique("marca lateral").with(que), a);
+                    let (arriba, alto) = (zona.top() + de("y", r.top() - zona.top()), de("alto", r.height()));
+                    let r = Rect::from_min_size(pos2(r.left(), arriba), vec2(r.width(), alto));
+                    let color = tema.acento.gamma_multiply(de("fuerza", if l.ruta == aqui { 0.2 } else { 0.09 }));
+                    p.set(marca, eframe::egui::epaint::RectShape::filled(r, 8.0, color));
+                }
+                va += 1;
                 self.resaltar(ui, &resp, r);
                 if resp.secondary_clicked()
                     && let Some(x) = resp.interact_pointer_pos()
@@ -240,7 +249,22 @@ impl App {
                     false => &l.nombre,
                 };
                 let hueco = if montado.is_some() { 74.0 } else { 48.0 };
-                poner(&p, recortado(&p, nombre, 13.5, color, r.width() - hueco), r.left() + 40.0, r.center().y);
+                let medio = r.center().y - if l.cabe.is_some() { 5.0 } else { 0.0 };
+                poner(&p, recortado(&p, nombre, 13.5, color, r.width() - hueco), r.left() + 40.0, medio);
+                if let Some((libre, cabe)) = l.cabe {
+                    let fin = r.right() - if montado.is_some() { 36.0 } else { 12.0 };
+                    let pista = Rect::from_min_max(pos2(r.left() + 40.0, medio + 12.0), pos2(fin, medio + 16.0));
+                    let lleno = 1.0 - libre as f32 / cabe as f32;
+                    let ancho = deslizar(ui.ctx(), resp.id.with("lleno"), lleno).clamp(0.0, 1.0) * pista.width();
+                    let color = if lleno > 0.9 { Color32::from_rgb(235, 98, 92) } else { tema.acento };
+                    p.rect_filled(pista, 2.0, tema.texto.gamma_multiply(0.14));
+                    p.rect_filled(pista.with_max_x(pista.left() + ancho.max(4.0)), 2.0, color.gamma_multiply(0.85));
+                    let texto = match crate::idioma::espanol() {
+                        true => format!("{} libres de {}", peso(libre), peso(cabe)),
+                        false => format!("{} free of {}", peso(libre), peso(cabe)),
+                    };
+                    resp.clone().on_hover_ui(|ui| self.globo(ui, &texto));
+                }
                 if let Some(d) = montado.filter(|_| !ocupado) {
                     let rb = Rect::from_center_size(pos2(r.right() - 17.0, r.center().y), Vec2::splat(25.0));
                     let ayuda =
@@ -461,8 +485,13 @@ impl App {
         let mut hacer = None;
         let encima = self.obras.encima.map(|e| e.0);
         let mut espera = None;
+        let marca = ui.painter().add(Shape::Noop);
+        let de = |que: Id, a: f32| deslizar(ui.ctx(), Id::unique("pestaña").with(que), a);
+        // Todas miden lo mismo; al abrir o cerrar una, las demás se corren.
+        let mide = de(Id::unique("ancho"), ancho);
         for (i, pes) in self.pestanas.iter().enumerate() {
-            let rp = Rect::from_min_size(pos2(r.left() + i as f32 * ancho, r.top()), vec2(ancho - ENTRE, r.height()));
+            let x = r.left() + de(Id::unique(pes.id), i as f32 * ancho);
+            let rp = Rect::from_min_size(pos2(x, r.top()), vec2(mide - ENTRE, r.height()));
             let resp = ui.interact(rp, ui.scope_id().with(("pestaña", pes.id)), Sense::click());
             let esta = i == self.cual;
             self.obras.destinos.push((rp, Some(pes.ruta.clone())));
@@ -477,7 +506,12 @@ impl App {
                 }
             }
             let aqui = suave(ui.ctx(), resp.id.with("aquí"), esta);
-            ui.painter().rect_filled(rp, 8.0, tema.texto.gamma_multiply(0.12 * aqui));
+            if esta {
+                let x = r.left() + de(Id::unique("marca"), i as f32 * ancho);
+                let r = Rect::from_min_size(pos2(x, rp.top()), rp.size());
+                let color = tema.texto.gamma_multiply(0.12);
+                ui.painter().set(marca, eframe::egui::epaint::RectShape::filled(r, 8.0, color));
+            }
             self.resaltar(ui, &resp, rp);
             let color = mezcla(tema.tenue, tema.texto, aqui);
             let g = recortado(ui.painter(), pes.nombre(), 13.0, color, rp.width() - 38.0);

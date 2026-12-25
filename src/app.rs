@@ -324,7 +324,7 @@ impl App {
         p.poner_desplaz.get_or_insert(p.desplaz);
         p.pedir(repintar(ctx));
         self.mirador.poner(&p.ruta);
-        self.libre = rustix::fs::statvfs(&p.ruta).ok().map(|s| s.f_bavail * s.f_frsize);
+        self.libre = lugares::espacio(&p.ruta).map(|e| e.0);
     }
 
     fn rearreglar(&mut self) {
