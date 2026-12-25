@@ -121,6 +121,12 @@ pub struct Arrastre {
 }
 
 /// El hilo tiene que acabar antes de que la ventana cierre la conexión, que es la misma.
+/// Los dos lados de una tubería, sin que los hereden los programas que se abran: mientras vivieran no se cerraría, y quien
+/// lee del otro lado esperaría con ellos.
+fn tuberia() -> rustix::io::Result<(OwnedFd, OwnedFd)> {
+    rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)
+}
+
 impl Drop for Arrastre {
     fn drop(&mut self) {
         drop(self.fin.take());
@@ -180,7 +186,7 @@ impl Arrastre {
             portapapeles: portapapeles.clone(),
             avisar: avisar.clone(),
         };
-        let (leer, fin) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).ok()?;
+        let (leer, fin) = tuberia().ok()?;
         let suya = con.clone();
         let hilo = std::thread::spawn(move || atender(&suya, &mut cola, &mut estado, &leer));
         Some(Self {
@@ -387,7 +393,7 @@ fn leer(con: &Connection, oferta: &WlDataOffer) -> Traido {
 fn recibir(con: &Connection, oferta: &WlDataOffer, tipo: &str) -> Option<Vec<u8>> {
     /// Lo que cabe en la memoria sin molestar.
     const MAXIMO: usize = 512 << 20;
-    let (leer, escribir) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).ok()?;
+    let (leer, escribir) = tuberia().ok()?;
     oferta.receive(tipo.into(), escribir.as_fd());
     con.flush().ok()?;
     drop(escribir);
@@ -531,5 +537,19 @@ mod pruebas {
         assert!(entender("image/png", vec![]) == Traido::default());
         let v = ["text/html", "image/png", LISTA].map(str::to_owned);
         assert_eq!(utiles(&v), [LISTA, "image/png"]);
+    }
+
+    #[test]
+    fn los_programas_que_se_abren_no_heredan_la_tuberia() {
+        use std::io::Read;
+        let (leer, escribir) = tuberia().unwrap();
+        let mut otro = std::process::Command::new("sleep").arg("5").spawn().unwrap();
+        drop(escribir);
+        // Si la tuviera el otro, esto no acabaría hasta que acabase él.
+        let antes = std::time::Instant::now();
+        assert_eq!(std::fs::File::from(leer).read(&mut [0]).unwrap(), 0);
+        assert!(antes.elapsed().as_secs() < 3);
+        otro.kill().unwrap();
+        otro.wait().unwrap();
     }
 }
