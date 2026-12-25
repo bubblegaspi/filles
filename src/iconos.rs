@@ -19,12 +19,6 @@ pub enum Icono {
     Casa,
     Carpeta,
     Disco,
-    Papelera,
-    Descargas,
-    Imagenes,
-    Musica,
-    Videos,
-    Documentos,
 }
 
 pub fn dibujar(p: &Painter, icono: Icono, centro: Pos2, color: Color32) {
@@ -95,35 +89,6 @@ pub fn dibujar(p: &Painter, icono: Icono, centro: Pos2, color: Color32) {
             caja(3.0, 5.0, 17.0, 15.0, 2.0);
             linea(&[(3.5, 11.0), (16.5, 11.0)]);
             p.circle_filled(en(14.0, 13.0), 0.9, color);
-        }
-        Icono::Papelera => {
-            linea(&[(3.5, 5.5), (16.5, 5.5)]);
-            linea(&[(7.5, 5.0), (7.5, 3.0), (12.5, 3.0), (12.5, 5.0)]);
-            linea(&[(5.0, 6.0), (5.8, 17.0), (14.2, 17.0), (15.0, 6.0)]);
-        }
-        Icono::Descargas => {
-            linea(&[(10.0, 3.5), (10.0, 12.0)]);
-            linea(&[(6.0, 8.5), (10.0, 12.5), (14.0, 8.5)]);
-            linea(&[(3.5, 13.0), (3.5, 16.3), (16.5, 16.3), (16.5, 13.0)]);
-        }
-        Icono::Imagenes => {
-            caja(3.0, 4.0, 17.0, 16.0, 2.0);
-            p.circle_filled(en(7.2, 8.0), 1.5, color);
-            linea(&[(4.0, 14.8), (8.5, 11.0), (10.5, 12.8), (13.2, 9.5), (16.3, 13.0)]);
-        }
-        Icono::Musica => {
-            linea(&[(7.8, 14.5), (7.8, 4.8), (15.8, 3.5), (15.8, 13.0)]);
-            p.circle_filled(en(5.8, 14.6), 2.4, color);
-            p.circle_filled(en(13.8, 13.2), 2.4, color);
-        }
-        Icono::Videos => {
-            caja(3.0, 4.5, 17.0, 15.5, 2.0);
-            let v = vec![en(8.2, 7.2), en(12.8, 10.0), en(8.2, 12.8)];
-            p.add(Shape::convex_polygon(v, color, Stroke::new(0.8, color)));
-        }
-        Icono::Documentos => {
-            linea(&[(12.0, 3.0), (5.0, 3.0), (5.0, 17.0), (15.0, 17.0), (15.0, 6.0), (12.0, 3.0)]);
-            [(9.0, 12.0), (12.0, 12.0), (14.0, 10.0)].into_iter().take(2).for_each(|(y, x)| linea(&[(8.0, y), (x, y)]));
         }
     }
 }

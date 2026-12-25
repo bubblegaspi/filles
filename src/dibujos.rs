@@ -18,9 +18,15 @@ const GUARDADOS: usize = 24_000_000;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Que {
-    /// Los nombres que puede tener, por orden.
-    Icono(Arc<[String]>),
+    /// Los nombres que puede tener, por orden. Con `true` es de la barra, que tiene su propio tamaño a la vez.
+    Icono(Arc<[String]>, bool),
     Miniatura(PathBuf, Option<SystemTime>, Arc<str>),
+}
+
+impl Que {
+    pub fn icono(nombres: &[&str], barra: bool) -> Self {
+        Self::Icono(nombres.iter().map(|n| (*n).to_owned()).collect(), barra)
+    }
 }
 
 #[derive(Clone)]
@@ -115,7 +121,7 @@ impl Dibujos {
     }
 
     /// Mientras se prepara al tamaño nuevo, vale el de antes. El segundo dice si ya se sabe que no hay.
-    fn pedir(&mut self, que: Que, lado: usize) -> (Option<Dibujo>, bool) {
+    pub fn pedir(&mut self, que: Que, lado: usize) -> (Option<Dibujo>, bool) {
         let hecho = self.listos.get_mut(&que);
         if hecho.as_ref().is_none_or(|(l, d)| *l != lado && d.is_some()) {
             self.quiero.push((que, lado));
@@ -141,10 +147,11 @@ impl Dibujos {
         let que = if e.carpeta { carpeta(&e.ruta) } else { None };
         let que = que.unwrap_or_else(|| {
             let hacer = || {
-                Que::Icono(match e.carpeta {
+                let nombres = match e.carpeta {
                     true => ["folder".to_owned(), "inode-directory".to_owned()].into(),
                     false => tipos().iconos(&e.tipo).into(),
-                })
+                };
+                Que::Icono(nombres, false)
             };
             self.iconos.entry(e.tipo.clone()).or_insert_with(hacer).clone()
         });
@@ -156,7 +163,7 @@ impl Dibujos {
 fn carpeta(ruta: &Path) -> Option<Que> {
     static C: OnceLock<HashMap<PathBuf, Que>> = OnceLock::new();
     let c = C.get_or_init(|| {
-        let icono = |n: &str| Que::Icono([n.to_owned(), "folder".to_owned()].into());
+        let icono = |n: &str| Que::icono(&[n, "folder"], false);
         crate::lugares::del_usuario().into_iter().map(|(r, n)| (r, icono(n))).collect()
     });
     c.get(ruta).cloned()
@@ -173,7 +180,7 @@ fn trabajar((comun, hay): &(Mutex<Comun>, Condvar), ctx: &Context) {
         c.ocupados.insert(que.clone());
         drop(c);
         let imagen = match &que {
-            Que::Icono(nombres) => tema().buscar(nombres).and_then(|r| icono(r, lado)),
+            Que::Icono(nombres, _) => tema().buscar(nombres).and_then(|r| icono(r, lado)),
             Que::Miniatura(ruta, fecha, tipo) => miniaturas::hacer(ruta, tipo, *fecha, lado),
         };
         c = abrir(comun);

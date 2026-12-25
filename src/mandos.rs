@@ -17,6 +17,8 @@ use std::time::Instant;
 
 const LATERAL: f32 = 204.0;
 const MARGEN: f32 = 8.0;
+/// Los de la barra de la izquierda.
+const ICONO: f32 = 22.0;
 const FILA: f32 = 40.0;
 const LADO: f32 = 32.0;
 const PESTANAS: f32 = 34.0;
@@ -159,7 +161,8 @@ impl App {
         let mut hacer = None;
         let mut y = zona.top() + MARGEN + 2.0;
         let aqui = self.p().ruta.clone();
-        for (n, grupo) in self.lugares.iter().enumerate() {
+        let lado = (ICONO * ui.ctx().pixels_per_point()).round();
+        for (n, grupo) in self.lugares.clone().iter().enumerate() {
             if n > 0 {
                 p.hline(
                     zona.left() + 18.0..=zona.right() - 18.0,
@@ -177,10 +180,20 @@ impl App {
                     p.rect_filled(r, 8.0, tema.acento.gamma_multiply(0.18));
                 }
                 self.resaltar(ui, &resp, r);
-                let color = if este { tema.acento } else { tema.tenue };
-                dibujar(&p, l.icono, pos2(r.left() + 19.0, r.center().y), color);
-                let g = recortado(&p, &l.nombre, 13.5, tema.texto, r.width() - 46.0);
-                poner(&p, g, r.left() + 38.0, r.center().y);
+                let c = pos2(r.left() + 20.0, r.center().y);
+                match self.dibujos.pedir(l.icono.clone(), lado as usize) {
+                    (Some(d), _) => {
+                        let ppp = ui.ctx().pixels_per_point();
+                        let min = ((c - Vec2::splat(ICONO / 2.0)).to_vec2() * ppp).round() / ppp;
+                        let donde = Rect::from_min_size(min.to_pos2(), Vec2::splat(lado / ppp));
+                        p.image(d.textura.id(), donde, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+                    }
+                    // El tema no lo tiene.
+                    (None, true) => dibujar(&p, Icono::Carpeta, c, tema.tenue),
+                    (None, false) => {}
+                }
+                let g = recortado(&p, &l.nombre, 13.5, tema.texto, r.width() - 48.0);
+                poner(&p, g, r.left() + 40.0, r.center().y);
                 if resp.middle_clicked() || resp.clicked() && ui.input(|i| i.modifiers.command) {
                     hacer = Some(Accion::EnPestana(l.ruta.clone()));
                 } else if resp.clicked() {

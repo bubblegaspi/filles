@@ -66,7 +66,7 @@ pub struct App {
     pub ajustes: Ajustes,
     pub vigia: Vigia,
     pub cristal: Cristal,
-    dibujos: Dibujos,
+    pub dibujos: Dibujos,
     pub lugares: Vec<Vec<Lugar>>,
     /// Lo que queda libre en el disco de la carpeta que se ve.
     pub libre: Option<u64>,

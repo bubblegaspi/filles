@@ -1,14 +1,15 @@
 //! Lo que hay en la barra de la izquierda: tus carpetas fijadas (las mismas que en Nautilus), los discos y la papelera.
 
-use crate::iconos::Icono;
+use crate::dibujos::Que;
 use crate::idioma::t;
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone)]
 pub struct Lugar {
     pub nombre: String,
     pub ruta: PathBuf,
-    pub icono: Icono,
+    /// El del tema del escritorio, como en la cuadrícula.
+    pub icono: Que,
 }
 
 pub fn casa() -> PathBuf {
@@ -29,8 +30,25 @@ pub fn del_usuario() -> Vec<(PathBuf, &'static str)> {
     let texto = std::fs::read_to_string(config().join("user-dirs.dirs")).unwrap_or_default();
     let mut v = carpetas_del_usuario(&texto, &casa());
     v.push((casa(), "user-home"));
+    v.extend(POR_NOMBRE.iter().map(|(n, icono)| (casa().join(n), *icono)));
     v
 }
+
+/// Las que mucha gente tiene en su carpeta personal, y que casi todos los temas saben dibujar.
+const POR_NOMBRE: [(&str, &str); 12] = [
+    ("juegos", "folder-games"),
+    ("Juegos", "folder-games"),
+    ("games", "folder-games"),
+    ("Games", "folder-games"),
+    ("proyectos", "folder-projects"),
+    ("Proyectos", "folder-projects"),
+    ("projects", "folder-projects"),
+    ("Projects", "folder-projects"),
+    ("fondos", "folder-image"),
+    ("Fondos", "folder-image"),
+    ("wallpapers", "folder-image"),
+    ("Wallpapers", "folder-image"),
+];
 
 fn carpetas_del_usuario(texto: &str, casa: &Path) -> Vec<(PathBuf, &'static str)> {
     const CUALES: [(&str, &str); 8] = [
@@ -51,17 +69,6 @@ fn carpetas_del_usuario(texto: &str, casa: &Path) -> Vec<(PathBuf, &'static str)
         (ruta != casa).then_some((ruta, icono))
     };
     texto.lines().filter_map(una).collect()
-}
-
-fn icono(ruta: &Path) -> Icono {
-    match del_usuario().iter().find(|(r, _)| r == ruta).map(|x| x.1) {
-        Some("folder-download") => Icono::Descargas,
-        Some("folder-pictures") => Icono::Imagenes,
-        Some("folder-music") => Icono::Musica,
-        Some("folder-videos") => Icono::Videos,
-        Some("folder-documents") => Icono::Documentos,
-        _ => Icono::Carpeta,
-    }
 }
 
 /// `%20` y demás.
@@ -95,20 +102,35 @@ fn discos(montajes: &str) -> Vec<PathBuf> {
     montajes.lines().filter_map(sitio).filter(de_fuera).map(PathBuf::from).collect()
 }
 
+pub fn discos_montados() -> Vec<PathBuf> {
+    discos(&std::fs::read_to_string("/proc/self/mounts").unwrap_or_default())
+}
+
 /// Los grupos de la barra, de arriba abajo.
 pub fn lugares() -> Vec<Vec<Lugar>> {
-    let nuevo = |nombre: &str, ruta: PathBuf, icono| Lugar { nombre: nombre.into(), ruta, icono };
-    let mut arriba = vec![nuevo(t("Inicio", "Home"), casa(), Icono::Casa)];
+    let nuevo = |nombre: &str, ruta: PathBuf, icono: &[&str]| Lugar {
+        nombre: nombre.into(),
+        ruta,
+        icono: Que::icono(icono, true),
+    };
+    let suyas = del_usuario();
+    let icono = |r: &Path| suyas.iter().find(|x| x.0 == r).map_or("folder", |x| x.1);
+    let mut arriba = vec![nuevo(t("Inicio", "Home"), casa(), &["user-home", "folder"])];
     let texto = std::fs::read_to_string(config().join("gtk-3.0/bookmarks")).unwrap_or_default();
-    arriba
-        .extend(fijadas(&texto).into_iter().filter(|(_, r)| r.is_dir()).map(|(n, r)| nuevo(&n, r.clone(), icono(&r))));
-    let mut medio = vec![nuevo(t("Sistema", "System"), "/".into(), Icono::Disco)];
-    let montajes = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
-    medio.extend(discos(&montajes).into_iter().map(|r| {
+    let fijadas = fijadas(&texto).into_iter().filter(|(_, r)| r.is_dir());
+    arriba.extend(fijadas.map(|(n, r)| nuevo(&n, r.clone(), &[icono(&r), "folder"])));
+    let mut medio = vec![nuevo(t("Sistema", "System"), "/".into(), &["drive-harddisk"])];
+    medio.extend(discos_montados().into_iter().map(|r| {
         let n = r.file_name().unwrap_or(r.as_os_str()).to_string_lossy().into_owned();
-        nuevo(&n, r, Icono::Disco)
+        nuevo(&n, r, &["drive-removable-media", "drive-harddisk"])
     }));
-    vec![arriba, medio, vec![nuevo(t("Papelera", "Trash"), papelera(), Icono::Papelera)]]
+    let llena = std::fs::read_dir(papelera()).is_ok_and(|mut d| d.next().is_some());
+    let papelera = nuevo(
+        t("Papelera", "Trash"),
+        papelera(),
+        if llena { &["user-trash-full", "user-trash"] } else { &["user-trash"] },
+    );
+    vec![arriba, medio, vec![papelera]]
 }
 
 #[cfg(test)]
