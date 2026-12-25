@@ -575,6 +575,7 @@ impl App {
             v.push(if en_campo { PegarTexto } else { Pegar });
         }
         ctx.input_mut(|i| {
+            let alt = i.modifiers.alt;
             i.events.retain(|e| {
                 let (key, m) = match e {
                     Event::Key { key, pressed: true, modifiers, .. } => (*key, *modifiers),
@@ -590,6 +591,8 @@ impl App {
                         v.push(if *e == Event::Copy { Copiar } else { Cortar });
                         return false;
                     }
+                    // Alt+3 es la tercera pestaña, y no escribir un 3.
+                    Event::Text(_) if alt => return false,
                     // Espacio es la vista rápida, y con ella abierta no se busca.
                     Event::Text(s) if !del_campo && (viendo || s.trim().is_empty()) => return false,
                     // Escribir sin más empieza a buscar.
