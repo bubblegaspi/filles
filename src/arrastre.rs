@@ -180,7 +180,7 @@ impl Arrastre {
             portapapeles: portapapeles.clone(),
             avisar: avisar.clone(),
         };
-        let (leer, fin) = rustix::pipe::pipe().ok()?;
+        let (leer, fin) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).ok()?;
         let suya = con.clone();
         let hilo = std::thread::spawn(move || atender(&suya, &mut cola, &mut estado, &leer));
         Some(Self {
