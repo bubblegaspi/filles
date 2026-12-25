@@ -151,7 +151,7 @@ fn cuadro(ruta: &Path, desde: &[&str], elegir: &str, lado: usize) -> Option<Colo
     salida("ffmpeg", &v)
 }
 
-fn pdf(ruta: &Path, lado: usize) -> Option<ColorImage> {
+pub fn pdf(ruta: &Path, lado: usize) -> Option<ColorImage> {
     let lado = lado.to_string();
     let v: [&std::ffi::OsStr; 5] =
         ["-png".as_ref(), "-singlefile".as_ref(), "-scale-to".as_ref(), lado.as_ref(), ruta.as_ref()];

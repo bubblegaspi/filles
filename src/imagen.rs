@@ -1,14 +1,17 @@
-//! De una imagen a sus píxeles: giro de la cámara, perfil de color y reducción.
+//! De una imagen a sus píxeles: giro de la cámara, perfil de color, animaciones y reducción.
 
 use crate::idioma::t;
 use eframe::egui::{Color32, ColorImage};
 use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer, images::Image, images::ImageRef};
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, metadata::Orientation};
+use image::codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder};
+use image::{AnimationDecoder, DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader, metadata::Orientation};
 use moxcms::{ColorProfile, Layout, TransformOptions};
 use rayon::prelude::*;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek};
 use std::path::Path;
+use std::sync::mpsc;
+use std::time::Duration;
 
 /// Píxeles por lado. Más no caben en una textura de casi ninguna tarjeta, y son 1 GB.
 const MAX_LADO: u32 = 16_384;
@@ -71,6 +74,19 @@ pub fn pixeles(size: [usize; 2], rgba: &[u8]) -> ColorImage {
     ColorImage::new(size, v)
 }
 
+/// Con `true` si se mueve; entonces es solo el primer cuadro, y los demás salen de `animar`.
+pub fn leer_foto(ruta: &Path) -> Result<(ColorImage, bool), String> {
+    let mut f = abrir(ruta)?;
+    if let Some(cual) = formato(&mut f)
+        && let Some(mut cuadros) = animacion(&mut f, cual)
+        && let (Some(Ok(uno)), Some(Ok(_))) = (cuadros.next(), cuadros.next())
+    {
+        let i = uno.into_buffer();
+        return Ok((pixeles([i.width() as usize, i.height() as usize], i.as_raw()), true));
+    }
+    Ok((leer(ruta)?, false))
+}
+
 /// Las fotos de móvil y de cámara suelen traer colores más amplios que los de la pantalla.
 fn a_srgb(img: &mut image::RgbaImage, perfil: &[u8]) {
     let Ok(de) = ColorProfile::new_from_slice(perfil) else { return };
@@ -85,6 +101,53 @@ fn a_srgb(img: &mut image::RgbaImage, perfil: &[u8]) {
             f.copy_from_slice(&antes);
         }
     });
+}
+
+type Cuadros<'a> = Box<dyn Iterator<Item = Result<Frame, ()>> + 'a>;
+
+/// Los cuadros de un GIF, un PNG o un WebP animados.
+fn animacion<'a>(f: &'a mut Lector, cual: ImageFormat) -> Option<Cuadros<'a>> {
+    let f = std::io::BufReader::new(f);
+    let cuadros = match cual {
+        ImageFormat::Gif => GifDecoder::new(f).ok()?.into_frames(),
+        ImageFormat::Png => {
+            PngDecoder::new(f).ok().filter(|d| d.is_apng().unwrap_or(false))?.apng().ok()?.into_frames()
+        }
+        ImageFormat::WebP => WebPDecoder::new(f).ok().filter(|d| d.has_animation())?.into_frames(),
+        _ => return None,
+    };
+    Some(Box::new(cuadros.map(|c| c.map_err(|_| ()))))
+}
+
+/// Va leyendo la animación, una vuelta tras otra, a medida que se piden cuadros: nunca hay más de tres en memoria.
+pub fn animar(ruta: &Path, avisar: impl Fn() + Send + 'static) -> mpsc::Receiver<(ColorImage, Duration)> {
+    let (mandar, recibir) = mpsc::sync_channel(2);
+    let ruta = ruta.to_owned();
+    std::thread::spawn(move || {
+        loop {
+            let Ok(mut f) = abrir(&ruta) else { return };
+            let Some(cual) = formato(&mut f) else { return };
+            let Some(cuadros) = animacion(&mut f, cual) else { return };
+            let mut n = 0;
+            for c in cuadros.map_while(Result::ok) {
+                let (num, den) = c.delay().numer_denom_ms();
+                let ms = num as f32 / den.max(1) as f32;
+                // Lo mismo que hacen los navegadores con los que no dicen cuánto dura cada cuadro.
+                let dura = Duration::from_secs_f32(if ms <= 10.0 { 0.1 } else { ms / 1000.0 });
+                let img = c.into_buffer();
+                let cuadro = pixeles([img.width() as usize, img.height() as usize], img.as_raw());
+                if mandar.send((cuadro, dura)).is_err() {
+                    return;
+                }
+                avisar();
+                n += 1;
+            }
+            if n < 2 {
+                return;
+            }
+        }
+    });
+    recibir
 }
 
 /// Reduce con un filtro bueno. La tarjeta gráfica lo haría al instante, pero deja las líneas finas borrosas o a saltos.

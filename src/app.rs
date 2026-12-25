@@ -19,6 +19,7 @@ use crate::programas::Programa;
 use crate::tema::{self, Vigia};
 use crate::texto::{fecha, peso};
 use crate::tipos::descripcion;
+use crate::vistazo::Vistazo;
 use eframe::egui::{
     self, Align, Color32, Context, CornerRadius, Event, FontId, Id, Key, Modifiers, OutputCommand, PointerButton, Pos2,
     Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, ViewportCommand, epaint::RectShape, pos2, text::LayoutJob,
@@ -80,6 +81,9 @@ pub enum Accion {
     Opciones(Pos2),
     Montar(Disco),
     Quitar(Disco),
+    /// La vista rápida, abrirla o cerrarla.
+    Vistazo,
+    Callar,
     Salir,
 }
 
@@ -107,6 +111,7 @@ pub struct App {
     /// Lo último que se dijo de lo elegido.
     pub que_elegido: String,
     ecos: Ecos,
+    pub vistazo: Option<Vistazo>,
     /// Se empezó un arrastre: hay que decirle a egui que el botón ya no está pulsado.
     soltar: bool,
     /// Lo que se pega en un campo, para dárselo a egui.
@@ -259,6 +264,7 @@ impl App {
             ver_pestanas: 0.0,
             que_elegido: String::new(),
             ecos: Ecos::default(),
+            vistazo: Some(Vistazo::nuevo(cc.get_proc_address.clone())),
             soltar: false,
             texto_pegado: None,
             recuadro: None,
@@ -453,8 +459,23 @@ impl App {
             Accion::Montar(d) => self.con_disco(ctx, d, true),
             Accion::Quitar(d) => self.con_disco(ctx, d, false),
             Accion::Opciones(en) => self.menu = Some(Menu::opciones(en)),
+            Accion::Vistazo => {
+                let p = self.p();
+                if p.elegidas.is_empty() && !p.vista.is_empty() {
+                    p.elegir(p.foco.unwrap_or(0).min(p.vista.len() - 1), false, false);
+                    p.seguir_foco = true;
+                }
+                let (hay, ahora) = (!p.elegidas.is_empty(), ctx.input(|i| i.time));
+                if let Some(v) = &mut self.vistazo {
+                    v.abrir(hay && !v.abierto(), ahora);
+                }
+                self.menu = None;
+            }
+            Accion::Callar => self.vistazo.iter_mut().for_each(Vistazo::silencio),
             Accion::Salir => {
-                if self.menu.is_some() || self.escribiendo.is_some() {
+                if self.menu.is_none() && self.viendo() {
+                    self.hacer(ctx, Accion::Vistazo);
+                } else if self.menu.is_some() || self.escribiendo.is_some() {
                     (self.menu, self.escribiendo) = (None, None);
                 } else if self.p().busqueda.is_some() {
                     self.buscar(ctx, None);
@@ -465,7 +486,15 @@ impl App {
         }
     }
 
+    /// Si la vista rápida está abierta.
+    pub fn viendo(&self) -> bool {
+        self.vistazo.as_ref().is_some_and(Vistazo::abierto)
+    }
+
     fn abrir(&mut self, ctx: &Context, otra: bool) {
+        if self.viendo() {
+            self.hacer(ctx, Accion::Vistazo);
+        }
         let v = self.p().que_hay_elegido();
         if v.len() > MUCHOS {
             return self.avisar(t("Son demasiados para abrirlos a la vez", "That is too many to open at once"));
@@ -540,6 +569,7 @@ impl App {
         let (columnas, filas) = (self.columnas as isize, (self.alto / self.celda_alto()) as isize);
         let (mut v, mut pasos, mut escrito) = (vec![], vec![], String::new());
         let (ruta_a_medias, lista) = (self.escribiendo.is_some(), self.ajustes.lista);
+        let viendo = self.viendo();
         if pegar {
             v.push(if en_campo { PegarTexto } else { Pegar });
         }
@@ -559,6 +589,8 @@ impl App {
                         v.push(if *e == Event::Copy { Copiar } else { Cortar });
                         return false;
                     }
+                    // Espacio es la vista rápida, y con ella abierta no se busca.
+                    Event::Text(s) if !del_campo && (viendo || s.trim().is_empty()) => return false,
                     // Escribir sin más empieza a buscar.
                     Event::Text(s) if !en_campo && !s.trim().is_empty() => {
                         escrito.push_str(s);
@@ -602,6 +634,8 @@ impl App {
                     }
                     // Al escribir una ruta, lo demás es del campo.
                     _ if ruta_a_medias => return true,
+                    Key::Space if !del_campo && !ctrl => Vistazo,
+                    Key::M if viendo && !ctrl => Callar,
                     Key::Enter if m.alt => Propiedades(vec![]),
                     Key::Enter => Abrir(ctrl),
                     Key::Z if ctrl && m.shift => Rehacer,
@@ -1105,7 +1139,7 @@ impl eframe::App for App {
         self.vigia.tema.panel.to_normalized_gamma_f32()
     }
 
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let foco = ctx.input(|i| i.focused);
         if foco && !self.con_foco {
@@ -1147,6 +1181,7 @@ impl eframe::App for App {
         hacer.extend(ui.scope(|ui| self.avisado(ui, dentro)).inner);
         self.resolver(&ctx);
         self.al_soltar(ui, dentro);
+        hacer.extend(self.vistazo(&ctx, frame, zona));
         hacer.extend(self.menu(&ctx, zona));
         self.cuadros(&ctx, zona);
         self.ecos.dibujar(&ctx, &["menú", "cuadro", "cuadro del nombre"]);
@@ -1168,6 +1203,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.parar();
+        self.vistazo.iter_mut().for_each(Vistazo::soltar);
         self.arrastre = None;
         if self.ajustes != Ajustes::leer() {
             self.ajustes.guardar();

@@ -16,13 +16,15 @@ pub struct Ajustes {
     pub fila: usize,
     pub ocultas: bool,
     pub barra: bool,
+    /// El de la vista rápida, de 0 a 100.
+    pub volumen: f32,
     /// Solo las carpetas que no van por nombre.
     ordenes: BTreeMap<PathBuf, (Por, bool)>,
 }
 
 impl Default for Ajustes {
     fn default() -> Self {
-        Self { lista: false, tam: 4, fila: 1, ocultas: false, barra: true, ordenes: BTreeMap::new() }
+        Self { lista: false, tam: 4, fila: 1, ocultas: false, barra: true, volumen: 80.0, ordenes: BTreeMap::new() }
     }
 }
 
@@ -46,6 +48,7 @@ impl Ajustes {
         let n = |k: &str, antes: usize, max: usize| v[k].as_u64().map_or(antes, |n| (n as usize).min(max - 1));
         (s.lista, s.ocultas, s.barra) = (si("lista", s.lista), si("ocultas", s.ocultas), si("barra", s.barra));
         (s.tam, s.fila) = (n("tam", s.tam, TAMANOS.len()), n("fila", s.fila, FILAS.len()));
+        s.volumen = v["volumen"].as_f64().map_or(s.volumen, |n| (n as f32).clamp(0.0, 100.0));
         for (k, o) in v["ordenes"].as_object().into_iter().flatten() {
             if let Some((_, por)) = NOMBRES.iter().find(|x| o[0] == x.0) {
                 s.ordenes.insert(k.into(), (*por, o[1] == true));
@@ -62,7 +65,7 @@ impl Ajustes {
             .filter_map(|(r, o)| Some((r.to_str()?.to_owned(), json!([nombre(o.0), o.1]))))
             .collect();
         json!({ "lista": self.lista, "tam": self.tam, "fila": self.fila, "ocultas": self.ocultas,
-                "barra": self.barra, "ordenes": ordenes })
+                "barra": self.barra, "volumen": self.volumen, "ordenes": ordenes })
         .to_string()
     }
 

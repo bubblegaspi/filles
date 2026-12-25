@@ -23,6 +23,8 @@ pub enum Que {
     /// El nombre del suyo, o la ruta.
     Programa(Arc<str>),
     Miniatura(PathBuf, Option<SystemTime>, Arc<str>),
+    /// La misma para la vista rápida, sin quitarle la suya a la cuadrícula.
+    Grande(PathBuf, Option<SystemTime>, Arc<str>),
 }
 
 impl Que {
@@ -193,7 +195,9 @@ fn trabajar((comun, hay): &(Mutex<Comun>, Condvar), ctx: &Context) {
         let imagen = match &que {
             Que::Icono(nombres, _) => tema().buscar(nombres).and_then(|r| icono(r, lado)),
             Que::Programa(n) => de_programa(n).and_then(|r| icono(r, lado)),
-            Que::Miniatura(ruta, fecha, tipo) => miniaturas::hacer(ruta, tipo, *fecha, lado),
+            Que::Miniatura(ruta, fecha, tipo) | Que::Grande(ruta, fecha, tipo) => {
+                miniaturas::hacer(ruta, tipo, *fecha, lado)
+            }
         };
         c = abrir(comun);
         c.ocupados.remove(&que);

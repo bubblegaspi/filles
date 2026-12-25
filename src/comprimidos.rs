@@ -3,7 +3,7 @@
 
 use crate::idioma::t;
 use std::ffi::{OsStr, OsString};
-use std::io::{Error, ErrorKind, Read, Result, Write};
+use std::io::{BufRead, Error, ErrorKind, Read, Result, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -189,6 +189,47 @@ pub fn correr(mut c: Command, clave: Option<&str>, sigue: &dyn Fn() -> bool, mir
     if fin.success() { Ok(()) } else { Err(motivo(&e, clave.is_some())) }
 }
 
+/// El nombre, si es carpeta y lo que pesa.
+pub type Fila = (String, bool, u64);
+
+/// Lo que lleva dentro. Con `true`, hay más de `caben`.
+pub fn lista(de: &Path, caben: usize) -> Option<(Vec<Fila>, bool)> {
+    // Uno muy grande hay que descomprimirlo entero para saberlo: se enseña lo que dé tiempo.
+    let mut c = Command::new("timeout");
+    c.args(["4", "bsdtar", "-tvf"]).arg(de).env("LC_ALL", "C.UTF-8");
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    // SAFETY: `setsid` se puede llamar entre `fork` y `exec`. Sin terminal no pide contraseñas en ella.
+    unsafe {
+        c.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        })
+    };
+    let mut p = c.spawn().ok()?;
+    let salida = std::io::BufReader::new(p.stdout.take()?);
+    let mut v: Vec<_> = salida.lines().map_while(Result::ok).filter_map(|l| linea(&l)).take(caben + 1).collect();
+    // Al dejar de leer, acaba solo.
+    _ = p.wait();
+    let mas = v.len() > caben;
+    v.truncate(caben);
+    (!v.is_empty()).then_some((v, mas))
+}
+
+/// «-rw-r--r--  0 yo yo  123 Dec 25 03:50 mi carpeta/mi archivo».
+fn linea(l: &str) -> Option<Fila> {
+    let mut resto = l;
+    let mut tam = 0;
+    for i in 0..8 {
+        let (campo, r) = resto.trim_start().split_once(' ')?;
+        if i == 4 {
+            tam = campo.parse().unwrap_or(0);
+        }
+        resto = r;
+    }
+    let nombre = resto.trim_start_matches("./").trim_end_matches('/');
+    (!nombre.is_empty()).then(|| (nombre.to_owned(), l.starts_with('d'), tam))
+}
+
 fn motivo(e: &str, con_clave: bool) -> Error {
     let tiene = |v: &[&str]| v.iter().any(|x| e.contains(x));
     let dice = if tiene(&["No space left"]) {
@@ -224,6 +265,14 @@ pub fn leido(pid: u32) -> Option<u64> {
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    #[test]
+    fn se_entiende_la_lista_de_bsdtar() {
+        let l = |s: &str| linea(s).unwrap();
+        assert_eq!(l("-rw-r--r--  0 yo     yo         12 Dec 25  2025 a/b  c.txt"), ("a/b  c.txt".into(), false, 12));
+        assert_eq!(l("drwxr-xr-x  0 1000   1000        0 Dec 25 03:50 ./a/"), ("a".into(), true, 0));
+        assert!(linea("basura").is_none());
+    }
 
     #[test]
     fn se_conocen_por_su_final() {

@@ -25,6 +25,9 @@ mod tema;
 mod temas;
 mod texto;
 mod tipos;
+mod video;
+mod vista;
+mod vistazo;
 
 use eframe::egui::ViewportBuilder;
 use idioma::t;

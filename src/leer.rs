@@ -63,7 +63,12 @@ fn tipo(ruta: &Path, nombre: &str, m: Option<&Metadata>) -> Arc<str> {
 fn es_texto(ruta: &Path) -> bool {
     let mut inicio = vec![];
     let leido = std::fs::File::open(ruta).and_then(|f| f.take(256).read_to_end(&mut inicio));
-    leido.is_ok() && !inicio.contains(&0)
+    leido.is_ok() && son_letras(&inicio)
+}
+
+/// Un texto, sea de la época que sea, no lleva caracteres de control.
+pub fn son_letras(v: &[u8]) -> bool {
+    !v.iter().any(|b| *b < 32 && !b"\n\r\t\x08\x0c\x1b".contains(b))
 }
 
 /// Lo de todas las papeleras, y dónde estaba cada cosa.
