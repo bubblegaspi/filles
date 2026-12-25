@@ -1,13 +1,26 @@
-# Filles
+<p align="center"><img src="recursos/icono.svg" width="96" alt=""></p>
+<h1 align="center">Filles</h1>
+<p align="center">Explorador de archivos sencillo y rápido para Linux. Abre en una décima de segundo.</p>
+<p align="center"><em>A simple, fast file manager for Linux, written in Rust with egui. The interface is in Spanish and English.</em></p>
 
-Un explorador de archivos sencillo y rápido para Linux, en Rust y egui. Abre en una décima de segundo, y una carpeta con
-diez mil cosas se mueve igual que una con diez.
+![Una carpeta con imágenes](recursos/capturas/principal.png)
 
-    filles                      # tu carpeta personal
-    filles ~/Descargas ~/Fondos # cada una en una pestaña
-    filles ~/Fondos/ai.jpg      # su carpeta, con ese elegido
+- **Rápido:** una carpeta con diez mil cosas se mueve igual que una con diez, y en reposo no gasta nada.
+- **Vista rápida:** Espacio enseña en grande lo elegido sin abrir ningún programa: fotos, GIF, vídeos, música, la primera
+  página de un PDF, textos y lo que hay dentro de una carpeta o un comprimido. Las flechas pasan a lo siguiente.
+- **Todo se deshace** con Ctrl+Z: copiar, mover, cambiar nombres, borrar y extraer.
+- **Comprimidos:** un doble clic los saca al lado, también con contraseña. Al comprimir, el final del nombre dice el formato
+  (`.zip`, `.7z`, `.tar.zst`…).
+- **Discos:** los que no están montados salen apagados en la barra. Un clic los monta y entra; un botón los expulsa.
+- **Se lleva bien con los demás:** arrastrar y pegar desde y hacia otros programas, la misma papelera, las mismas miniaturas
+  y las mismas carpetas fijadas que Nautilus, y los iconos de tu tema.
+- Pestañas, lista o cuadrícula, orden por carpeta, búsqueda en subcarpetas, «Abrir con» y propiedades.
 
-Copia, mueve, cambia nombres y borra, y todo se deshace con Ctrl+Z. Sus reglas:
+| Vista rápida | Lista |
+| --- | --- |
+| ![Una imagen en la vista rápida](recursos/capturas/vistazo.png) | ![La misma carpeta en lista](recursos/capturas/lista.png) |
+
+## Tus archivos, a salvo
 
 - Borrar es mandar a la papelera, la misma de los demás programas. Solo desde ella se borra de verdad, y pregunta antes.
 - Nunca se pisa un archivo sin preguntar, y lo que se reemplaza va a la papelera.
@@ -16,11 +29,39 @@ Copia, mueve, cambia nombres y borra, y todo se deshace con Ctrl+Z. Sus reglas:
 - Al mover entre discos, el original se quita cuando la copia ya está escrita, y solo si no cambió mientras tanto.
 - Un comprimido se saca entero o no se saca, siempre en un sitio nuevo.
 
-Los discos sin montar salen apagados en la barra: un clic los monta y entra, y el botón de expulsar los quita. Un doble
-clic en un comprimido lo saca al lado; al comprimir, el final del nombre dice el formato (`.zip`, `.7z`, `.tar.zst`…).
+Todavía no hace: carpetas de red, extensiones ni abrir como administrador.
 
-Espacio enseña en grande lo elegido sin abrir ningún programa: fotos, GIF, vídeos, música, la primera página de un PDF,
-textos y lo que hay dentro de una carpeta o un comprimido. Con ella abierta, las flechas pasan a lo siguiente.
+## Instalar
+
+Hace falta [Rust](https://rustup.rs). Está probado con Rust 1.97 en Arch Linux, con Hyprland y NVIDIA.
+
+```sh
+git clone https://github.com/bubblegaspi/filles
+cd filles
+recursos/instalar.sh                    # programa, icono y entrada en el menú, para tu usuario
+recursos/instalar.sh --predeterminado   # además, abre las carpetas de los demás programas
+recursos/instalar.sh --quitar
+```
+
+Lo demás es opcional, y sin ello solo falta esa parte:
+
+| Para | Hace falta |
+| --- | --- |
+| comprimidos | `bsdtar` (libarchive), y `7zip` para los 7z y rar con contraseña |
+| montar discos | `udisks2` |
+| ver vídeos y oír música en la vista rápida | `mpv` (libmpv) |
+| miniaturas de vídeo y portadas | `ffmpeg` |
+| ver los PDF | `poppler` |
+
+En Arch: `sudo pacman -S --needed libarchive 7zip udisks2 mpv ffmpeg poppler`
+
+## Usarlo
+
+```sh
+filles                            # tu carpeta personal
+filles ~/Descargas ~/Documentos   # cada una en una pestaña
+filles ~/Imágenes/foto.jpg        # su carpeta, con esa elegida
+```
 
 | Tecla | Ratón | Qué hace |
 | --- | --- | --- |
@@ -52,16 +93,6 @@ textos y lo que hay dentro de una carpeta o un comprimido. Con ella abierta, las
 
 El orden se recuerda para cada carpeta; la vista y los tamaños, para todas.
 
-## Instalar
-
-Hace falta [Rust](https://rustup.rs). Para los comprimidos, `bsdtar` (libarchive), y `7zip` si son 7z o rar con
-contraseña; para montar discos, `udisks2`. Para ver vídeos y oír música en la vista rápida,
-`mpv` (libmpv). Para las miniaturas de vídeo y las portadas, `ffmpeg`; para las de PDF, `poppler`.
-
-    recursos/instalar.sh             # programa, icono y entrada en el menú, para tu usuario
-    recursos/instalar.sh --predeterminado   # además, abre las carpetas de los demás programas
-    recursos/instalar.sh --quitar
-
 ## Por dentro
 
 - `leer.rs`: lo que hay en una carpeta, su orden («foto 9» antes que «foto 10») y las búsquedas. Siempre en otro hilo.
@@ -83,8 +114,13 @@ contraseña; para montar discos, `udisks2`. Para ver vídeos y oír música en l
 - `tema.rs`: usa los colores de `~/.cache/osd-theme/colors.json` si existe.
 
 Los textos salen en español o en inglés según el idioma del sistema. Comparte `cristal.rs`, `idioma.rs`, `imagen.rs`,
-`tema.rs`, `video.rs` y `vista.rs` con Peekles.
+`tema.rs`, `video.rs` y `vista.rs` con
+[Peekles](https://github.com/bubblegaspi/peekles).
 
     cargo test --release
 
 Para probar la ventana en un Hyprland anidado sirve el ratón virtual de Peekles (`pruebas/raton`).
+
+## Licencia
+
+[MIT](LICENSE). La letra es [Inter](https://rsms.me/inter/), con licencia [SIL OFL](assets/Inter-OFL.txt).
