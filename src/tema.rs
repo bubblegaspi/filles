@@ -54,9 +54,12 @@ impl Vigia {
     }
 }
 
+/// La letra de la interfaz.
+pub static INTER: &[u8] = include_bytes!("../assets/Inter.ttf");
+
 pub fn preparar(ctx: &egui::Context) {
     let mut f = FontDefinitions::default();
-    f.font_data.insert("Inter".into(), FontData::from_static(include_bytes!("../assets/Inter.ttf")).into());
+    f.font_data.insert("Inter".into(), FontData::from_static(INTER).into());
     f.families.entry(FontFamily::Proportional).or_default().insert(0, "Inter".into());
     ctx.set_fonts(f);
     // Ctrl + y Ctrl - son para los iconos, no para la interfaz.

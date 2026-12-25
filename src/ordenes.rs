@@ -60,6 +60,13 @@ pub struct Obras {
     cerrar: bool,
 }
 
+impl Obras {
+    pub fn preparar_papelera(&self) {
+        // Si no se puede, ya se dirá al entrar.
+        _ = self.papelera.preparar();
+    }
+}
+
 impl Default for Obras {
     fn default() -> Self {
         Self {
@@ -198,6 +205,10 @@ impl App {
         if !v.is_empty() {
             self.empezar(ctx, Pedido::Recuperar(v), Va::Nueva);
         }
+    }
+
+    pub fn hay_tirado(&self) -> bool {
+        !self.obras.papelera.todo().is_empty()
     }
 
     pub fn vaciar(&mut self) {
@@ -539,12 +550,16 @@ impl App {
     /// Lo que se está a punto de hacer si se suelta.
     pub fn se_haria(&self) -> Option<String> {
         let (_, a, como) = self.obras.destino.as_ref()?;
+        // Con uno solo ya se ve cuál es.
+        let n = self.obras.llevando.as_ref().map(Vec::len).filter(|n| *n > 1);
+        let n = n.map_or(String::new(), |n| format!("{n} "));
         Some(match (como, espanol()) {
-            (Modo::Tirar, _) => t("Mandar a la papelera", "Move to the trash").into(),
-            (Modo::Mover, true) => format!("Mover a «{}»", nombre(a)),
-            (Modo::Mover, false) => format!("Move to “{}”", nombre(a)),
-            (Modo::Copiar, true) => format!("Copiar a «{}»", nombre(a)),
-            (Modo::Copiar, false) => format!("Copy to “{}”", nombre(a)),
+            (Modo::Tirar, true) => format!("Mandar {n}a la papelera"),
+            (Modo::Tirar, false) => format!("Move {n}to the trash"),
+            (Modo::Mover, true) => format!("Mover {n}a «{}»", nombre(a)),
+            (Modo::Mover, false) => format!("Move {n}to “{}”", nombre(a)),
+            (Modo::Copiar, true) => format!("Copiar {n}a «{}»", nombre(a)),
+            (Modo::Copiar, false) => format!("Copy {n}to “{}”", nombre(a)),
             (Modo::NoSeSabe, true) => format!("Soltar en «{}»", nombre(a)),
             (Modo::NoSeSabe, false) => format!("Drop in “{}”", nombre(a)),
         })

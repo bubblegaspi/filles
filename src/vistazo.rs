@@ -441,7 +441,7 @@ impl App {
         let medida = match leido.as_deref() {
             _ if let Some(m) = pixeles => Some(encaja(m / ppp).max(vec2(340.0, 160.0))),
             _ if audio => Some(vec2(380.0, if mini.is_some() { 368.0 } else { 178.0 })),
-            Some(Leido::Texto(..)) => Some(vec2(820.0, 2000.0)),
+            Some(Leido::Texto(s, mas)) => Some(mide_texto(ctx, s, *mas)),
             Some(Leido::Lista(f, _)) if !f.is_empty() => Some(vec2(520.0, f.len() as f32 * LINEA + 8.0)),
             Some(_) => Some(vec2(420.0, 170.0)),
             _ if fallo.is_some() => Some(vec2(420.0, 170.0)),
@@ -759,6 +759,22 @@ fn foto(ui: &Ui, r: Rect, textura: TextureId, vista: Vista, m: Vec2) {
         let f = RectShape::filled(sitio, CornerRadius::same(6), Color32::WHITE).with_texture(textura, todo());
         p.add(f);
     }
+}
+
+/// Lo que ocupa un texto: uno corto no necesita medio escritorio.
+fn mide_texto(ctx: &Context, s: &str, mas: bool) -> Vec2 {
+    const ANCHO: f32 = 820.0;
+    let letra = FontId::monospace(13.0);
+    let (w, h) = ctx.fonts_mut(|f| (f.glyph_width(&letra, '0'), f.row_height(&letra)));
+    let caben = ((ANCHO - 34.0) / w).max(1.0) as usize;
+    let (mut filas, mut larga) = (if mas { 2 } else { 0 }, 0);
+    // Con unas cuantas ya se llena la ventana.
+    for l in s.lines().take(400) {
+        let n = l.chars().count();
+        filas += n.div_ceil(caben).max(1);
+        larga = larga.max(n);
+    }
+    vec2((larga as f32 * w + 50.0).clamp(420.0, ANCHO), (filas as f32 * h + 28.0).max(120.0))
 }
 
 impl Vistazo {

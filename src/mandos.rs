@@ -9,16 +9,18 @@ use crate::idioma::t;
 use crate::leer::Por;
 use crate::lugares::{Lugar, casa, cercano, papelera};
 use crate::ordenes::en_papelera;
-use crate::texto::peso;
+use crate::texto::{acortado, peso};
 use eframe::egui::{
-    Align2, Area, Color32, Context, CursorIcon, FontId, Frame, Id, Key, Order, Painter, Pos2, Rect, Response, Sense,
-    Shape, Stroke, TextEdit, Ui, Vec2, pos2, text::LayoutJob, text::TextWrapping, vec2,
+    Align2, Area, Color32, Context, CursorIcon, FontId, Frame, Id, Key, Order, Painter, Pos2, Rect, RectAlign,
+    Response, Sense, Shape, Stroke, TextEdit, Tooltip, Ui, Vec2, pos2, text::LayoutJob, text::TextWrapping, vec2,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const LATERAL: f32 = 204.0;
+/// La de solo iconos, para cuando la ventana es estrecha.
+const ESTRECHA: f32 = 56.0;
 const MARGEN: f32 = 8.0;
 /// Los de la barra de la izquierda.
 const ICONO: f32 = 22.0;
@@ -45,21 +47,23 @@ pub struct Menu {
     en: Pos2,
     cual: Cual,
     lugar: Option<Lugar>,
+    /// Hay algo que vaciar en la papelera.
+    llena: bool,
     /// El clic que lo abrió no debe cerrarlo.
     nuevo: bool,
 }
 
 impl Menu {
     pub fn archivos(en: Pos2) -> Self {
-        Self { en, cual: Cual::Archivos, lugar: None, nuevo: true }
+        Self { en, cual: Cual::Archivos, lugar: None, llena: false, nuevo: true }
     }
 
     pub fn opciones(en: Pos2) -> Self {
-        Self { en, cual: Cual::Opciones, lugar: None, nuevo: true }
+        Self { en, cual: Cual::Opciones, lugar: None, llena: false, nuevo: true }
     }
 
-    fn lugar(en: Pos2, l: Lugar) -> Self {
-        Self { en, cual: Cual::Lugar, lugar: Some(l), nuevo: true }
+    fn lugar(en: Pos2, l: Lugar, llena: bool) -> Self {
+        Self { en, cual: Cual::Lugar, lugar: Some(l), llena, nuevo: true }
     }
 }
 
@@ -94,6 +98,16 @@ pub fn recortado(
     p.layout_job(j)
 }
 
+/// Un nombre en una línea; si no cabe, sin lo de en medio.
+pub fn corto(p: &Painter, nombre: &str, letra: f32, ancho: f32) -> String {
+    let cabe = |s: &str| {
+        let g = p.layout_no_wrap(s.to_owned(), FontId::proportional(letra), Color32::WHITE);
+        g.size().x <= ancho
+    };
+    let nuevo = if cabe(nombre) { None } else { acortado(nombre, cabe) };
+    nuevo.unwrap_or_else(|| nombre.to_owned())
+}
+
 /// Lo pone a la izquierda de `x`, centrado en `y`.
 pub fn poner(p: &Painter, g: Arc<eframe::egui::Galley>, x: f32, y: f32) {
     let alto = g.size().y;
@@ -109,6 +123,7 @@ impl App {
             (v.window_fill, v.window_stroke) = (Color32::TRANSPARENT, Stroke::NONE);
             v.popup_shadow = Default::default();
             v.selection.bg_fill = tema.acento.gamma_multiply(0.35);
+            v.selection.stroke.color = tema.texto;
             v.text_cursor.stroke.color = tema.acento;
             for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
                 w.fg_stroke.color = tema.texto;
@@ -131,11 +146,23 @@ impl App {
         ui.painter().set(debajo, self.caja(ui.painter(), r));
     }
 
+    /// Un globo a la derecha de algo de la barra, que no tape lo de debajo.
+    fn al_lado(&self, resp: &Response, texto: &str) {
+        let mut globo = Tooltip::for_enabled(resp);
+        globo.popup = globo.popup.align(RectAlign::RIGHT).gap(6.0);
+        globo.show(|ui| self.globo(ui, texto));
+    }
+
     /// La barra de la izquierda, si cabe, y lo que queda. Al ponerla o quitarla, se desliza.
     pub fn repartir(&self, ctx: &Context, zona: Rect) -> (Option<Rect>, Rect) {
-        let ver = suave(ctx, Id::unique("lateral"), self.ajustes.barra && zona.width() >= 560.0);
-        let (a, b) = zona.split_left_right_at_x(zona.left() + (LATERAL * ver).round());
-        ((ver > 0.0).then_some(a), b)
+        let mide = match zona.width() {
+            w if !self.ajustes.barra || w < 380.0 => 0.0,
+            w if w < 720.0 => ESTRECHA,
+            _ => LATERAL,
+        };
+        let mide = deslizar(ctx, Id::unique("lateral"), mide).round();
+        let (a, b) = zona.split_left_right_at_x(zona.left() + mide);
+        ((mide > 0.0).then_some(a), b)
     }
 
     /// Cuánto se ve de la fila de las pestañas, de 0 a 1.
@@ -178,8 +205,9 @@ impl App {
     pub fn lateral(&mut self, ui: &mut Ui, zona: Rect) -> Option<Accion> {
         let tema = self.vigia.tema;
         ui.set_clip_rect(zona);
-        // A medio deslizar, sale por la izquierda.
-        let zona = zona.with_min_x(zona.right() - LATERAL);
+        // Se encoge hasta dejar solo los iconos, y lo que queda sale por la izquierda.
+        let zona = zona.with_min_x(zona.right() - zona.width().max(ESTRECHA));
+        let ancha = (zona.width() - ESTRECHA) / (LATERAL - ESTRECHA);
         let p = ui.painter().clone();
         p.rect_filled(zona, 0.0, tema.barra);
         ui.interact(zona, ui.scope_id().with("lateral"), Sense::click());
@@ -220,9 +248,11 @@ impl App {
                 if resp.secondary_clicked()
                     && let Some(x) = resp.interact_pointer_pos()
                 {
-                    self.menu = Some(Menu::lugar(x, l.clone()));
+                    let llena = l.ruta == papelera() && self.hay_tirado();
+                    self.menu = Some(Menu::lugar(x, l.clone(), llena));
                 }
-                let c = pos2(r.left() + 20.0, r.center().y);
+                let sube = if l.cabe.is_some() { 4.0 * (1.0 - ancha) } else { 0.0 };
+                let c = pos2(r.left() + 20.0, r.center().y - sube);
                 // Un disco sin montar está ahí, pero apagado.
                 let ver = 1.0 - 0.5 * suave(ui.ctx(), resp.id.with("apagado"), sin_montar);
                 match self.dibujos.pedir(l.icono.clone(), lado as usize) {
@@ -250,10 +280,15 @@ impl App {
                 };
                 let hueco = if montado.is_some() { 74.0 } else { 48.0 };
                 let medio = r.center().y - if l.cabe.is_some() { 5.0 } else { 0.0 };
-                poner(&p, recortado(&p, nombre, 13.5, color, r.width() - hueco), r.left() + 40.0, medio);
+                if ancha > 0.0 {
+                    let color = color.gamma_multiply(ancha);
+                    poner(&p, recortado(&p, nombre, 13.5, color, LATERAL - 16.0 - hueco), r.left() + 40.0, medio);
+                }
                 if let Some((libre, cabe)) = l.cabe {
-                    let fin = r.right() - if montado.is_some() { 36.0 } else { 12.0 };
-                    let pista = Rect::from_min_max(pos2(r.left() + 40.0, medio + 12.0), pos2(fin, medio + 16.0));
+                    let entre = |estrecha: f32, a: f32| estrecha + (a - estrecha) * ancha;
+                    let fin = r.right() - entre(7.0, if montado.is_some() { 36.0 } else { 12.0 });
+                    let desde = pos2(r.left() + entre(7.0, 40.0), medio + entre(15.0, 12.0));
+                    let pista = Rect::from_min_max(desde, pos2(fin, desde.y + entre(3.0, 4.0)));
                     let lleno = 1.0 - libre as f32 / cabe as f32;
                     let ancho = deslizar(ui.ctx(), resp.id.with("lleno"), lleno).clamp(0.0, 1.0) * pista.width();
                     let color = if lleno > 0.9 { Color32::from_rgb(235, 98, 92) } else { tema.acento };
@@ -263,9 +298,12 @@ impl App {
                         true => format!("{} libres de {}", peso(libre), peso(cabe)),
                         false => format!("{} free of {}", peso(libre), peso(cabe)),
                     };
-                    resp.clone().on_hover_ui(|ui| self.globo(ui, &texto));
+                    let texto = if ancha < 1.0 { format!("{nombre}: {texto}") } else { texto };
+                    self.al_lado(&resp, &texto);
+                } else if ancha < 1.0 {
+                    self.al_lado(&resp, nombre);
                 }
-                if let Some(d) = montado.filter(|_| !ocupado) {
+                if let Some(d) = montado.filter(|_| !ocupado && ancha == 1.0) {
                     let rb = Rect::from_center_size(pos2(r.right() - 17.0, r.center().y), Vec2::splat(25.0));
                     let ayuda =
                         if d.usb { t("Quitar sin peligro", "Safely remove") } else { t("Desmontar", "Unmount") };
@@ -290,8 +328,13 @@ impl App {
         let libre = self.libre.map(|l| format!("{} {}", peso(l), t("libres", "free")));
         let mut abajo = zona.bottom() - 18.0;
         for texto in [libre, Some(format!("{n} {que}"))].into_iter().flatten() {
-            if abajo - 12.0 > y {
-                poner(&p, recortado(&p, texto, 12.0, tema.tenue, zona.width() - 32.0), zona.left() + 18.0, abajo);
+            if abajo - 12.0 > y && ancha > 0.0 {
+                poner(
+                    &p,
+                    recortado(&p, texto, 12.0, tema.tenue.gamma_multiply(ancha), LATERAL - 32.0),
+                    zona.left() + 18.0,
+                    abajo,
+                );
             }
             abajo -= 18.0;
         }
@@ -575,8 +618,10 @@ impl App {
         // Al irse dice todavía lo último.
         match v.as_slice() {
             [] => {}
-            [e] if e.carpeta => self.que_elegido = e.nombre.clone(),
-            [e] => self.que_elegido = format!("{}  ·  {}", e.nombre, peso(e.tam)),
+            [e] => {
+                let nombre = corto(ui.painter(), &e.nombre, 12.5, (zona.width() - 60.0).min(420.0) - 90.0);
+                self.que_elegido = if e.carpeta { nombre } else { format!("{nombre}  ·  {}", peso(e.tam)) };
+            }
             v => {
                 let bytes: u64 = v.iter().filter(|e| !e.carpeta).map(|e| e.tam).sum();
                 let cuantos = format!("{} {}", v.len(), t("elegidos", "selected"));
@@ -635,8 +680,11 @@ impl App {
                 let texto = if d.usb { t("Quitar sin peligro", "Safely remove") } else { t("Desmontar", "Unmount") };
                 v.push(boton(texto, Accion::Quitar(d)));
             }
-            if l.ruta == papelera() {
+            if self.menu.as_ref().is_some_and(|m| m.llena) {
                 v.push(boton(t("Vaciar la papelera", "Empty the trash"), Accion::Vaciar));
+            }
+            if l.fijada {
+                v.push(boton(t("Quitar de la barra", "Remove from the sidebar"), Accion::Fijar(l.ruta.clone(), false)));
             }
             v.extend([Raya, boton(t("Propiedades", "Properties"), Accion::Propiedades(vec![l.ruta]))]);
             return v;
@@ -646,6 +694,25 @@ impl App {
             Boton(t("Propiedades", "Properties"), atajo, false, Accion::Propiedades(vec![]))
         };
         let v = self.p().que_hay_elegido();
+        let fijar = |r: &Path| {
+            let suya = self.lugares.iter().flatten().find(|l| l.ruta == r);
+            match suya.map(|l| l.fijada) {
+                None => {
+                    Some(Boton(t("Fijar en la barra", "Pin to the sidebar"), "", false, Accion::Fijar(r.into(), true)))
+                }
+                Some(true) => {
+                    let texto = t("Quitar de la barra", "Remove from the sidebar");
+                    Some(Boton(texto, "", false, Accion::Fijar(r.into(), false)))
+                }
+                // Inicio, la papelera y los discos están siempre.
+                Some(false) => None,
+            }
+        };
+        let se_fija = match v.as_slice() {
+            [] => fijar(&self.pestanas[self.cual].ruta),
+            [e] if e.carpeta => fijar(&e.ruta),
+            _ => None,
+        };
         let copiar =
             Boton(t("Copiar la ruta", "Copy path"), t("Ctrl+Mayús+C", "Ctrl+Shift+C"), false, Accion::CopiarRuta);
         let tirada = en_papelera(&self.p().ruta);
@@ -654,7 +721,9 @@ impl App {
         if v.is_empty() {
             let mut l = vec![];
             if tirada {
-                l.push(Boton(t("Vaciar la papelera", "Empty the trash"), "", false, Accion::Vaciar));
+                if self.hay_tirado() {
+                    l.extend([Boton(t("Vaciar la papelera", "Empty the trash"), "", false, Accion::Vaciar), Raya]);
+                }
             } else {
                 l.push(Boton(
                     t("Carpeta nueva", "New folder"),
@@ -663,9 +732,10 @@ impl App {
                     Accion::Nueva,
                 ));
                 l.extend(pegar);
+                l.extend(se_fija);
+                l.push(Raya);
             }
             l.extend([
-                Raya,
                 Boton(t("Seleccionar todo", "Select all"), "Ctrl+A", false, Accion::Todas),
                 copiar,
                 Raya,
@@ -677,6 +747,7 @@ impl App {
             return l;
         }
         let mut l = vec![Boton(t("Abrir", "Open"), t("Intro", "Enter"), false, Accion::Abrir(false))];
+        l.push(Boton(t("Vista rápida", "Quick look"), t("Espacio", "Space"), false, Accion::Vistazo));
         if !tirada && v.iter().all(|e| !e.carpeta) {
             l.push(Boton(t("Abrir con…", "Open with…"), "", false, Accion::AbrirCon));
         }
@@ -713,6 +784,7 @@ impl App {
             if v.iter().any(|e| se_extrae(&e.nombre)) {
                 l.push(Boton(t("Extraer aquí", "Extract here"), "", false, Accion::Extraer));
             }
+            l.extend(se_fija);
             l.push(Boton(t("Comprimir…", "Compress…"), "", false, Accion::Comprimir));
             l.push(Boton(t("Mandar a la papelera", "Move to the trash"), supr, false, Accion::Tirar));
         }

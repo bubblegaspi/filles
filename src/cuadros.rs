@@ -460,10 +460,15 @@ impl App {
         );
         p.set_opacity(aparecer(ui.ctx(), Id::unique("soltar")));
         let g = recortado(&p, texto, 13.5, tema.texto, zona.width() - 60.0);
-        let m = g.size() + vec2(28.0, 20.0);
-        let r = Rect::from_min_size(pos2(zona.center().x - m.x / 2.0, zona.bottom() - 52.0 - m.y), m);
+        let m = g.size() + vec2(24.0, 14.0);
+        // Junto al ratón, debajo de lo que lleva; si no cabe, encima.
+        let Some((en, _)) = self.obras.encima else { return };
+        let x = (en.x + 14.0).min(zona.right() - m.x - 8.0).max(8.0);
+        let abajo = en.y + 100.0;
+        let y = if abajo + m.y > zona.bottom() - 8.0 { en.y - m.y - 16.0 } else { abajo };
+        let r = Rect::from_min_size(pos2(x, y), m);
         p.add(self.caja(&p, r));
-        poner(&p, g, r.left() + 14.0, r.center().y);
+        poner(&p, g, r.left() + 12.0, r.center().y);
     }
 
     /// En la papelera, lo que más se hace en ella.
@@ -513,6 +518,8 @@ impl App {
         let b = boton?;
         let rb = Rect::from_min_max(pos2(r.right() - b.size().x - 26.0, r.top() + 5.0), r.max - Vec2::splat(5.0));
         let resp = ui.interact(rb, ui.scope_id().with("deshacer"), Sense::click());
+        // Con un acento gris, el color solo no dice que se pueda pulsar.
+        p.rect_filled(rb, 8.0, tema.texto.gamma_multiply(0.1));
         self.resaltar(ui, &resp, rb);
         poner(&p, b.clone(), rb.center().x - b.size().x / 2.0, rb.center().y);
         let pulsado = resp.clicked() && queda > SE_APAGA;

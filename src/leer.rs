@@ -36,7 +36,8 @@ impl Entrada {
         let tipo = if carpeta { "inode/directory".into() } else { tipo(&ruta, &nombre, m.as_ref()) };
         let tam = m.as_ref().map_or(0, Metadata::len);
         let fecha = m.and_then(|m| m.modified().ok());
-        Self { clave: Clave::nueva(&nombre), nombre, ruta, carpeta, enlace, tipo, tam, fecha, dentro }
+        let clave = if carpeta { Clave::nueva(&nombre) } else { Clave::de_archivo(&nombre) };
+        Self { clave, nombre, ruta, carpeta, enlace, tipo, tam, fecha, dentro }
     }
 
     /// Una suelta, de fuera de la carpeta que se ve.

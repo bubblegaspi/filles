@@ -17,6 +17,7 @@
   expulsa. Una barrita enseña lo llenos que están.
 - **Se lleva bien con los demás:** arrastrar y pegar desde y hacia otros programas, la misma papelera, las mismas miniaturas
   y las mismas carpetas fijadas que Nautilus, y los iconos de tu tema.
+- **Cabe en media pantalla:** con la ventana estrecha, la barra se queda en los iconos.
 - Pestañas, lista o cuadrícula, orden por carpeta, búsqueda en subcarpetas, «Abrir con» y propiedades.
 
 | Vista rápida | Lista |
@@ -69,7 +70,7 @@ filles ~/Imágenes/foto.jpg        # su carpeta, con esa elegida
 | Tecla | Ratón | Qué hace |
 | --- | --- | --- |
 | Intro | doble clic | abrir |
-| Espacio | | vista rápida; Espacio o Esc la cierran |
+| Espacio | clic derecho | vista rápida; Espacio o Esc la cierran |
 | | rueda, arrastrar, doble clic | en una foto de la vista rápida: acercar, mover, tamaño real |
 | M | clic en el vídeo | en la vista rápida: sin sonido; pausar |
 | Ctrl+Intro | clic del medio en una carpeta | abrirla en otra pestaña |
@@ -91,6 +92,7 @@ filles ~/Imágenes/foto.jpg        # su carpeta, con esa elegida
 | | arrastrar desde otro programa | traer archivos, o una imagen de una página |
 | Alt+Intro | clic derecho | propiedades |
 | | clic derecho | abrir con otro programa, comprimir, extraer |
+| | clic derecho en una carpeta o en la barra | fijarla en la barra, quitarla |
 | Ctrl+Mayús+C | clic derecho | copiar la ruta |
 | Ctrl+H, F9, F5 | ☰ | ocultos, barra lateral, actualizar |
 

@@ -49,6 +49,36 @@ impl Clave {
         }
         Self(v)
     }
+
+    /// La de un archivo: su final solo cuenta si lo demás es igual. Así «foto.png» va antes que «foto (2).png».
+    pub fn de_archivo(nombre: &str) -> Self {
+        let base = crate::tareas::partir(nombre.as_ref()).0.len();
+        let (Self(mut v), Self(fin)) = (Self::nueva(&nombre[..base]), Self::nueva(&nombre[base..]));
+        v.push(0);
+        v.extend(fin);
+        Self(v)
+    }
+}
+
+/// Un nombre sin lo de en medio: el principio, y el final, que suele ser lo que distingue a dos parecidos.
+pub fn en_medio(nombre: &str, quedan: usize) -> String {
+    let n = nombre.chars().count();
+    let fin = (n / 3).min(COLA);
+    let principio: String = nombre.chars().take(quedan).collect();
+    format!("{}…{}", principio.trim_end(), nombre.chars().skip(n - fin).collect::<String>())
+}
+
+/// Lo que se guarda del final: una fecha con su «.png».
+const COLA: usize = 14;
+
+/// El nombre más largo que cabe, cortado por el medio. `cabe` se llama pocas veces: va probando por mitades.
+pub fn acortado(nombre: &str, cabe: impl Fn(&str) -> bool) -> Option<String> {
+    let (mut a, mut b) = (0, nombre.chars().count() * 2 / 3);
+    while a < b {
+        let medio = (a + b).div_ceil(2);
+        if cabe(&en_medio(nombre, medio)) { a = medio } else { b = medio - 1 }
+    }
+    (a > 2).then(|| en_medio(nombre, a))
 }
 
 /// En kB de 1000, como los demás programas de escritorio.
@@ -191,6 +221,26 @@ mod pruebas {
         v.reverse();
         v.sort_by_key(|n| Clave::nueva(n));
         assert_eq!(v, bien);
+    }
+
+    #[test]
+    fn el_final_de_un_archivo_cuenta_lo_ultimo() {
+        let bien = ["a", "costa.jpg", "costa.png", "costa (2).png", "costa (10).png", "costa 3.png", "costas.png"];
+        let mut v = bien;
+        v.reverse();
+        v.sort_by_key(|n| Clave::de_archivo(n));
+        assert_eq!(v, bien);
+        assert!(Clave::de_archivo("año.tar.gz") < Clave::de_archivo("año 2.zip"));
+    }
+
+    #[test]
+    fn un_nombre_largo_se_corta_por_el_medio() {
+        let n = "captura de pantalla con ñ y un nombre larguísimo 2026-12-25.png";
+        let de = |max: usize| acortado(n, |s| s.chars().count() <= max);
+        let s = de(30).unwrap();
+        assert!(s.starts_with("captura de") && s.ends_with("2026-12-25.png") && s.chars().count() <= 30, "{s}");
+        // Si no cabe casi nada, no merece la pena.
+        assert_eq!(de(16), None);
     }
 
     #[test]

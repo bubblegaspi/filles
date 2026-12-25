@@ -12,14 +12,14 @@ use crate::iconos::{Icono, dibujar_a};
 use crate::idioma::{espanol, t};
 use crate::leer::{Entrada, Orden, Por};
 use crate::lugares::{self, Lugar};
-use crate::mandos::{Menu, poner, recortado};
+use crate::mandos::{Menu, corto, poner, recortado};
 use crate::marcas;
 use crate::mirar::Mirador;
 use crate::ordenes::{Obras, entre_comillas};
 use crate::pestana::{Grupo, Pestana};
 use crate::programas::Programa;
 use crate::tema::{self, Vigia};
-use crate::texto::{fecha, peso};
+use crate::texto::{acortado, fecha, peso};
 use crate::tipos::descripcion;
 use crate::vistazo::Vistazo;
 use eframe::egui::{
@@ -77,6 +77,8 @@ pub enum Accion {
     AbrirCon,
     /// De lo elegido, si no se dice otra cosa.
     Propiedades(Vec<PathBuf>),
+    /// Una carpeta en la barra; con `false`, quitarla.
+    Fijar(PathBuf, bool),
     Deshacer,
     Rehacer,
     CopiarRuta,
@@ -345,6 +347,10 @@ impl App {
     pub fn hacer(&mut self, ctx: &Context, a: Accion) {
         match a {
             Accion::Ir(r) => {
+                // Si aún no se ha tirado nada, no está.
+                if r == lugares::papelera() {
+                    self.obras.preparar_papelera();
+                }
                 if !r.is_dir() {
                     return self.avisar(format!("{}: {}", t("No se puede abrir", "Cannot open"), r.display()));
                 }
@@ -446,6 +452,13 @@ impl App {
             Accion::AbrirCon => self.pedir_con(ctx),
             Accion::Propiedades(v) => self.propiedades(v),
             Accion::Comprimir => self.pedir_comprimir(),
+            Accion::Fijar(r, si) => {
+                if let Err(e) = lugares::fijar(&r, si) {
+                    let no = t("No se pudo cambiar la barra", "Could not change the sidebar");
+                    self.avisar(format!("{no}: {}", crate::tareas::motivo(&e)));
+                }
+                self.lugares = lugares::lugares();
+            }
             Accion::Deshacer => self.deshacer(ctx, false),
             Accion::Rehacer => self.deshacer(ctx, true),
             Accion::CopiarRuta => {
@@ -732,7 +745,9 @@ impl App {
         let ctx = ui.ctx().clone();
         let g = self.rejilla(zona.width(), cabeza + 6.0);
         (self.columnas, self.alto) = (g.columnas, zona.height() - cabeza - 12.0);
-        let total = g.alto() + 14.0;
+        // Lo que flota abajo no puede tapar el último para siempre.
+        let pie = if self.pestanas[self.cual].ruta == lugares::papelera() { 74.0 } else { 46.0 };
+        let total = g.alto() + pie + 6.0;
         let p = &mut self.pestanas[self.cual];
         let maximo = (total - zona.height()).max(0.0);
         // Si aún se está leyendo la carpeta, el foco es de la de antes.
@@ -746,7 +761,7 @@ impl App {
                 r.min.y -= GRUPO;
             }
             let en = p.poner_desplaz.unwrap_or(p.desplaz);
-            let abajo = r.bottom() + 8.0 - zona.height();
+            let abajo = r.bottom() + pie - zona.height();
             let a = if abajo - r.top() > -cabeza {
                 r.top() - cabeza - 6.0
             } else {
@@ -869,7 +884,8 @@ impl App {
             if apretado(PointerButton::Secondary) && resp.is_pointer_button_down_on() {
                 match en(x) {
                     Some(i) if !self.p().elegida(i) => self.p().elegir(i, false, false),
-                    Some(_) => {}
+                    // La vista rápida es del que se pulsa.
+                    Some(i) => self.p().foco = Some(i),
                     None => self.p().ninguna(),
                 }
                 self.menu = Some(Menu::archivos(x));
@@ -926,10 +942,14 @@ impl App {
         let p = &self.pestanas[self.cual];
         let v: Vec<PathBuf> = p.que_hay_elegido().iter().map(|e| e.ruta.clone()).collect();
         let lado = self.lado(ctx);
-        let dibujo = self.dibujos.de(&p.vista[i], lado).0.and_then(|d| {
-            let m = crate::miniaturas::caber(d.imagen.resolution(), 112);
-            if m == d.imagen.resolution() { Some((*d.imagen).clone()) } else { crate::imagen::reducir(&d.imagen, m) }
-        });
+        // Delante va el que se agarró.
+        let otros = p.que_hay_elegido().into_iter().filter(|e| e.ruta != p.vista[i].ruta).take(2);
+        let dibujos: Vec<_> = std::iter::once(p.vista[i].clone())
+            .chain(otros)
+            .filter_map(|e| Some((*self.dibujos.de(&e, lado).0?.imagen).clone()))
+            .collect();
+        let tema = self.vigia.tema;
+        let dibujo = crate::asomar::monton(&dibujos, v.len(), tema.acento, tema.en_acento);
         a.empezar(&v, dibujo.as_ref());
         self.llevar(v);
         self.soltar = true;
@@ -1002,7 +1022,9 @@ impl App {
             p.circle_filled(c, 8.0, self.vigia.tema.barra);
             p.text(c, egui::Align2::CENTER_CENTER, "↗", FontId::proportional(11.0), self.vigia.tema.texto);
         }
-        donde
+        // Los iconos casi siempre dejan aire alrededor, que no es suyo.
+        let en = |x: Pos2| donde.min + x.to_vec2() * donde.size();
+        Rect::from_min_max(en(d.ocupa.min), en(d.ocupa.max))
     }
 
     /// Devuelve dónde quedó su dibujo.
@@ -1036,9 +1058,14 @@ impl App {
             };
             ui.painter().layout_job(j)
         };
-        let nombre = texto(&e.nombre, 13.0, color, if e.dentro.is_empty() { 2 } else { 1 });
+        let filas = if e.dentro.is_empty() { 2 } else { 1 };
+        let mut nombre = texto(&e.nombre, 13.0, color, filas);
+        let cortado = nombre.elided;
+        if cortado && let Some(s) = acortado(&e.nombre, |s| !texto(s, 13.0, color, filas).elided) {
+            nombre = texto(&s, 13.0, color, filas);
+        }
         let y = r.top() + 8.0 + tam + 11.0;
-        if nombre.elided && ui.rect_contains_pointer(r) && self.menu.is_none() && self.recuadro.is_none() {
+        if cortado && ui.rect_contains_pointer(r) && self.menu.is_none() && self.recuadro.is_none() {
             self.ayuda(ui, r, i, &e.nombre);
         }
         let baja = nombre.size().y;
@@ -1084,7 +1111,9 @@ impl App {
         };
         let x = r.left() + 20.0 + lado;
         let color = if e.oculta() { tema.tenue } else { tema.texto };
-        let (fin, cortado) = texto(e.nombre.clone(), x, col[0], color, false);
+        let nombre = corto(ui.painter(), &e.nombre, 13.5, col[0] - x);
+        let (fin, cortado) = texto(nombre.clone(), x, col[0], color, false);
+        let cortado = cortado || nombre != e.nombre;
         if !e.dentro.is_empty() && col[0] - fin > 60.0 {
             texto(e.dentro.clone(), fin + 12.0, col[0], tema.tenue, false);
         }

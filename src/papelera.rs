@@ -48,6 +48,11 @@ impl Papelera {
         Self { casa }
     }
 
+    /// La crea si aún no está.
+    pub fn preparar(&self) -> Result<()> {
+        crear(&self.casa)
+    }
+
     /// Manda algo a la papelera de su disco. Devuelve su nota, que sirve para recuperarlo.
     pub fn echar(&self, ruta: &Path) -> Result<PathBuf> {
         let suyo = disco(ruta)?;

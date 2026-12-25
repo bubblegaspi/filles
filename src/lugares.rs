@@ -13,6 +13,8 @@ pub struct Lugar {
     pub icono: Que,
     /// Si es un disco. Sin montar, `ruta` es la del aparato, que solo sirve para distinguirlo.
     pub disco: Option<Disco>,
+    /// De las que se ponen y se quitan.
+    pub fijada: bool,
     /// Lo que queda libre y lo que cabe, si es un disco montado.
     pub cabe: Option<(u64, u64)>,
 }
@@ -113,6 +115,39 @@ fn fijadas(texto: &str) -> Vec<(String, PathBuf)> {
     texto.lines().filter_map(una).collect()
 }
 
+/// El mismo archivo con una carpeta más, al final, o sin ella. Lo demás, aunque no se entienda, se queda como está.
+fn con_otra(texto: &str, ruta: &Path, si: bool) -> String {
+    let es = |l: &&str| fijadas(l).first().is_some_and(|x| x.1 == ruta);
+    let mut v: Vec<String> = texto.lines().filter(|l| si || !es(l)).map(|l| format!("{l}\n")).collect();
+    if si && !texto.lines().any(|l| es(&l)) {
+        v.push(format!("{}\n", crate::miniaturas::direccion(ruta)));
+    }
+    v.concat()
+}
+
+/// Pone o quita una carpeta de la barra, también para Nautilus y los demás.
+pub fn fijar(ruta: &Path, si: bool) -> std::io::Result<()> {
+    let r = config().join("gtk-3.0/bookmarks");
+    // Puede ser un enlace a otra parte: se cambia lo de allí, y no el enlace.
+    let r = std::fs::canonicalize(&r).unwrap_or(r);
+    let texto = match std::fs::read_to_string(&r) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        leido => leido?,
+    };
+    let nuevo = con_otra(&texto, ruta, si);
+    if nuevo == texto {
+        return Ok(());
+    }
+    if let Some(d) = r.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    // Entero o nada: si se corta a medias, queda el de antes.
+    let otro = r.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&otro, nuevo).and_then(|()| std::fs::rename(&otro, &r)).inspect_err(|_| {
+        _ = std::fs::remove_file(&otro);
+    })
+}
+
 /// Los grupos de la barra, de arriba abajo.
 pub fn lugares() -> Vec<Vec<Lugar>> {
     let nuevo = |nombre: &str, ruta: PathBuf, icono: &[&str]| Lugar {
@@ -120,6 +155,7 @@ pub fn lugares() -> Vec<Vec<Lugar>> {
         ruta,
         icono: Que::icono(icono, true),
         disco: None,
+        fijada: false,
         cabe: None,
     };
     let suyas = del_usuario();
@@ -127,7 +163,7 @@ pub fn lugares() -> Vec<Vec<Lugar>> {
     let mut arriba = vec![nuevo(t("Inicio", "Home"), casa(), &["user-home", "folder"])];
     let texto = std::fs::read_to_string(config().join("gtk-3.0/bookmarks")).unwrap_or_default();
     let fijadas = fijadas(&texto).into_iter().filter(|(_, r)| r.is_dir());
-    arriba.extend(fijadas.map(|(n, r)| nuevo(&n, r.clone(), &[icono(&r), "folder"])));
+    arriba.extend(fijadas.map(|(n, r)| Lugar { fijada: true, ..nuevo(&n, r.clone(), &[icono(&r), "folder"]) }));
     let sistema = nuevo(t("Sistema", "System"), "/".into(), &["drive-harddisk"]);
     let mut medio = vec![Lugar { cabe: espacio(Path::new("/")), ..sistema }];
     medio.extend(discos().into_iter().filter_map(|d| {
@@ -157,6 +193,19 @@ mod pruebas {
         assert_eq!(v[1], ("con espacio".into(), "/home/x/con espacio".into()));
         assert_eq!(v.len(), 2);
         assert_eq!(descifrar("100%"), Path::new("100%"));
+    }
+
+    #[test]
+    fn se_fijan_y_se_quitan_sin_tocar_las_demas() {
+        let antes = "file:///home/x/M%C3%BAsica Mi música\nsftp://otro/x\nfile:///b\n";
+        let r = Path::new("/home/x/con espacio");
+        let con = con_otra(antes, r, true);
+        assert_eq!(con, format!("{antes}file:///home/x/con%20espacio\n"));
+        assert_eq!(con_otra(&con, r, true), con);
+        assert_eq!(con_otra(&con, r, false), antes);
+        // También una con otro nombre, o sin el salto del final.
+        assert_eq!(con_otra(antes, Path::new("/home/x/Música"), false), "sftp://otro/x\nfile:///b\n");
+        assert_eq!(con_otra("file:///b", Path::new("/c"), true), "file:///b\nfile:///c\n");
     }
 
     #[test]

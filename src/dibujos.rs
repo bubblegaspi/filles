@@ -5,7 +5,7 @@ use crate::leer::Entrada;
 use crate::miniaturas::{self, Mini};
 use crate::temas::Tema;
 use crate::tipos::tipos;
-use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
+use eframe::egui::{ColorImage, Context, Pos2, Rect, TextureHandle, TextureOptions, pos2};
 use resvg::{tiny_skia, usvg};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -44,16 +44,21 @@ pub struct Dibujo {
     pub lado: usize,
     /// Si es un vídeo, en segundos.
     pub dura: Option<u32>,
+    /// Lo que no es transparente, de 0 a 1.
+    pub ocupa: Rect,
     /// Cuándo estuvo la primera vez, para que no salga de golpe. Al cambiar de tamaño ya se veía.
     pub desde: f64,
     visto: u64,
 }
 
+/// Lo pedido y su lado; y si salió, la imagen y lo que ocupa en ella.
+type Hecho = (Que, usize, Option<(Mini, Rect)>);
+
 #[derive(Default)]
 struct Comun {
     quiero: Vec<(Que, usize)>,
     ocupados: HashSet<Que>,
-    hechos: Vec<(Que, usize, Option<Mini>)>,
+    hechos: Vec<Hecho>,
 }
 
 type Compartido = Arc<(Mutex<Comun>, Condvar)>;
@@ -104,10 +109,10 @@ impl Dibujos {
         let hechos = std::mem::take(&mut abrir(&self.comun.0).hechos);
         for (que, lado, imagen) in hechos {
             let antes = self.listos.get(&que).and_then(|x| x.1.as_ref()).map(|d| d.desde);
-            let dibujo = imagen.map(|(i, dura)| {
+            let dibujo = imagen.map(|((i, dura), ocupa)| {
                 let imagen = Arc::new(i);
                 let textura = ctx.load_texture("dibujo", imagen.clone(), TextureOptions::LINEAR);
-                Dibujo { textura, imagen, lado, dura, desde: antes.unwrap_or(ahora), visto: self.cuadro }
+                Dibujo { textura, imagen, lado, dura, ocupa, desde: antes.unwrap_or(ahora), visto: self.cuadro }
             });
             self.listos.insert(que, (lado, dibujo));
         }
@@ -235,6 +240,13 @@ fn trabajar((comun, hay): &(Mutex<Comun>, Condvar), ctx: &Context) {
                 miniaturas::hacer(ruta, tipo, *fecha, lado)
             }
         };
+        let imagen = imagen.map(|m| {
+            let [w, h] = m.0.resolution().map(|v| v as f32);
+            let todo = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+            let ocupa = crate::asomar::ocupa(&m.0).map(|v| v.map(|v| v as f32));
+            let ocupa = ocupa.map(|[a, b, c, d]| Rect::from_min_max(pos2(a / w, b / h), pos2(c / w, d / h)));
+            (m, ocupa.unwrap_or(todo))
+        });
         c = abrir(comun);
         c.ocupados.remove(&que);
         c.hechos.push((que, lado, imagen));

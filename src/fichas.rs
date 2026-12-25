@@ -6,7 +6,7 @@ use crate::cuadros::{BORDE, BOTON, Cuadro, Estilo};
 use crate::dibujos::Que;
 use crate::idioma::{espanol, t};
 use crate::leer::Entrada;
-use crate::mandos::{editor, poner, recortado};
+use crate::mandos::{corto, editor, poner, recortado};
 use crate::ordenes::{cuantos, entre_comillas, nombre};
 use crate::papelera::{nota_de, original};
 use crate::programas::{self, Lista, Programa};
@@ -424,8 +424,9 @@ impl App {
                 p.image(i.textura.id(), en, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
             }
             let largo = |ui: &Ui, texto: &str, letra, x: f32, y: f32| {
-                let g = recortado(&p, texto, letra, tema.texto, r.right() - x);
-                if g.elided {
+                let cabe = corto(&p, texto, letra, r.right() - x);
+                let g = recortado(&p, &cabe, letra, tema.texto, r.right() - x);
+                if g.elided || cabe != texto {
                     let resp = ui.interact(
                         Rect::from_min_size(pos2(x, y - 12.0), vec2(r.right() - x, 24.0)),
                         ui.scope_id().with((texto, y as i32)),
@@ -463,6 +464,7 @@ impl App {
                 let g = recortado(&p, t("Cambiar", "Change"), 13.5, tema.acento, 90.0);
                 let rb = Rect::from_min_size(pos2(fin + 8.0, y - 11.0), vec2(g.size().x + 16.0, 26.0));
                 let resp = ui.interact(rb, ui.scope_id().with("cambiar"), Sense::click());
+                p.rect_filled(rb, 8.0, tema.texto.gamma_multiply(0.1));
                 self.resaltar(ui, &resp, rb);
                 poner(&p, g, rb.left() + 8.0, y + 2.0);
                 cambiar = resp.clicked();
