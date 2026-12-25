@@ -32,6 +32,8 @@ pub struct Pestana {
     /// Desde cuándo se espera la lectura de una carpeta nueva.
     pub cargando: Option<Instant>,
     pub fallo: Option<String>,
+    /// Cuántas carpetas ha enseñado: lo nuevo aparece poco a poco.
+    pub vez: u32,
     atras: Vec<Sitio>,
     adelante: Vec<Sitio>,
     pub desplaz: f32,
@@ -59,6 +61,7 @@ impl Pestana {
             buscador: None,
             cargando: Some(Instant::now()),
             fallo: None,
+            vez: 0,
             atras: vec![],
             adelante: vec![],
             desplaz: 0.0,
@@ -113,7 +116,9 @@ impl Pestana {
     }
 
     pub fn llego(&mut self, l: Lectura, orden: Orden, ocultas: bool) {
-        self.cargando = None;
+        if self.cargando.take().is_some() {
+            self.vez += 1;
+        }
         self.fallo = l.as_ref().err().cloned();
         self.todas = l.unwrap_or_default();
         self.arreglar(orden, ocultas);

@@ -1,5 +1,6 @@
 //! Lo que pregunta o cuenta la ventana mientras cambia archivos: los nombres, los repetidos, la papelera y el avance.
 
+use crate::animar::{aparecer, mezcla, suave};
 use crate::app::{Accion, App};
 use crate::iconos::{Icono, dibujar};
 use crate::idioma::{espanol, t};
@@ -15,12 +16,13 @@ use eframe::egui::{
     text::LayoutJob, text_edit::TextEditState, vec2,
 };
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const BOTON: f32 = 34.0;
 const BORDE: f32 = 20.0;
 /// Lo que dura menos no se enseña: solo distraería.
 const TARDA: Duration = Duration::from_millis(300);
+const SE_APAGA: Duration = Duration::from_millis(220);
 
 pub enum Cuadro {
     Nombre {
@@ -64,10 +66,11 @@ impl App {
     fn modal<R>(&self, ctx: &Context, zona: Rect, medida: Vec2, dentro: impl FnOnce(&mut Ui, Rect) -> R) -> R {
         let area = Area::new(Id::unique("cuadro")).order(Order::Foreground).fixed_pos(zona.min).constrain(false);
         let salida = area.fade_in(false).show(ctx, |ui| {
+            ui.set_opacity(aparecer(ctx, Id::unique("cuadro")));
             ui.allocate_exact_size(zona.size(), Sense::click_and_drag());
             ui.painter().rect_filled(zona, 0.0, Color32::from_black_alpha(90));
             let r = Rect::from_center_size(zona.center(), medida);
-            ui.painter().add(self.caja(r));
+            ui.painter().add(self.caja(ui.painter(), r));
             dentro(ui, r.shrink(BORDE))
         });
         salida.inner
@@ -88,7 +91,11 @@ impl App {
             let ancho = g.size().x + 30.0;
             let b = Rect::from_min_size(pos2(x - ancho, r.bottom() - BOTON), vec2(ancho, BOTON));
             let resp = ui.interact(b, ui.scope_id().with(("botón", i)), Sense::click());
-            ui.painter().rect_filled(b, 8.0, fondo.gamma_multiply(if resp.hovered() { 1.0 } else { 0.86 }));
+            ui.painter().rect_filled(
+                b,
+                8.0,
+                fondo.gamma_multiply(0.86 + 0.14 * suave(ui.ctx(), resp.id, resp.hovered())),
+            );
             poner(ui.painter(), g, b.left() + 15.0, b.center().y);
             if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 pulsado = Some(i);
@@ -134,10 +141,11 @@ impl App {
         let mut no = ctx.input_mut(|i| i.consume_key(Default::default(), Key::Escape));
         let area = Area::new(Id::unique("cuadro del nombre")).order(Order::Foreground).fixed_pos(zona.min);
         let hecho = area.constrain(false).fade_in(false).show(ctx, |ui| {
+            ui.set_opacity(aparecer(ctx, Id::unique("cuadro del nombre")));
             // Pulsar fuera es dejarlo como estaba.
             let (_, fuera) = ui.allocate_exact_size(zona.size(), Sense::click_and_drag());
             let p = ui.painter().clone();
-            p.add(self.caja(r));
+            p.add(self.caja(&p, r));
             ui.interact(r, ui.scope_id().with("dentro"), Sense::click_and_drag());
             no |= fuera.is_pointer_button_down_on();
             let boton = if que.is_some() { t("Cambiar", "Rename") } else { t("Crear", "Create") };
@@ -357,13 +365,10 @@ impl App {
                 let resp = ui.interact(caja, ui.scope_id().with("todos"), Sense::click());
                 self.resaltar(ui, &resp, caja);
                 let c = Rect::from_center_size(pos2(caja.left() + 14.0, caja.center().y), Vec2::splat(17.0));
-                if para_todos {
-                    pintor.rect_filled(c, 4.0, tema.acento);
-                    dibujar(&pintor, Icono::Hecho, c.center(), tema.en_acento);
-                } else {
-                    let raya = Stroke::new(1.5, tema.tenue);
-                    pintor.rect_stroke(c, 4.0, raya, egui::StrokeKind::Inside);
-                }
+                let puesto = suave(ui.ctx(), resp.id.with("puesto"), para_todos);
+                let raya = Stroke::new(1.5, mezcla(tema.tenue, tema.acento, puesto));
+                pintor.rect(c, 4.0, tema.acento.gamma_multiply(puesto), raya, egui::StrokeKind::Inside);
+                dibujar(&pintor, Icono::Hecho, c.center(), tema.en_acento.gamma_multiply(puesto));
                 poner(&pintor, texto, caja.left() + 30.0, caja.center().y);
                 para_todos ^= resp.clicked();
             }
@@ -400,22 +405,26 @@ impl App {
                 Rect::from_min_size(pos2(zona.left() + 14.0, y - 66.0), vec2((zona.width() - 28.0).min(330.0), 66.0));
             y -= 74.0;
             ui.interact(r, ui.scope_id().with(("avance", i)), Sense::click_and_drag());
-            ui.painter().add(self.caja(r));
-            let titulo = recortado(ui.painter(), titulo(ta), 13.5, tema.texto, r.width() - 60.0);
-            poner(ui.painter(), titulo, r.left() + 14.0, r.top() + 17.0);
-            poner(
-                ui.painter(),
-                recortado(ui.painter(), texto, 12.0, tema.tenue, r.width() - 28.0),
-                r.left() + 14.0,
-                r.top() + 36.0,
-            );
-            let barra = r.x_range().shrink(14.0);
-            ui.painter().hline(barra, r.bottom() - 13.0, Stroke::new(4.0, tema.texto.gamma_multiply(0.15)));
-            let hasta = barra.min + barra.span() * parte;
-            ui.painter().hline(barra.min..=hasta, r.bottom() - 13.0, Stroke::new(4.0, tema.acento));
-            let x = Rect::from_center_size(pos2(r.right() - 20.0, r.top() + 18.0), Vec2::splat(24.0));
-            let ayuda = t("Cancelar", "Cancel");
-            if !ta.cancelada() && ui.push_id(i, |ui| self.boton(ui, x, Icono::Cerrar, ayuda, true)).inner {
+            let cancelar = ui.scope(|ui| {
+                ui.set_opacity(aparecer(ui.ctx(), Id::unique("avance").with(ta.id)));
+                let p = ui.painter().clone();
+                p.add(self.caja(&p, r));
+                poner(
+                    &p,
+                    recortado(&p, titulo(ta), 13.5, tema.texto, r.width() - 60.0),
+                    r.left() + 14.0,
+                    r.top() + 17.0,
+                );
+                poner(&p, recortado(&p, texto, 12.0, tema.tenue, r.width() - 28.0), r.left() + 14.0, r.top() + 36.0);
+                let barra = r.x_range().shrink(14.0);
+                p.hline(barra, r.bottom() - 13.0, Stroke::new(4.0, tema.texto.gamma_multiply(0.15)));
+                let parte = ui.ctx().animate_value_with_time(Id::unique("parte").with(ta.id), parte, 0.2);
+                p.hline(barra.min..=barra.min + barra.span() * parte, r.bottom() - 13.0, Stroke::new(4.0, tema.acento));
+                let x = Rect::from_center_size(pos2(r.right() - 20.0, r.top() + 18.0), Vec2::splat(24.0));
+                let boton = |ui: &mut Ui| self.boton(ui, x, Icono::Cerrar, t("Cancelar", "Cancel"), true);
+                !ta.cancelada() && ui.push_id(ta.id, boton).inner
+            });
+            if cancelar.inner {
                 ta.cancelar();
             }
             ui.ctx().request_repaint_after(Duration::from_millis(200));
@@ -424,9 +433,10 @@ impl App {
 
     /// Dónde caería lo que se arrastra.
     pub fn al_soltar(&self, ui: &Ui, zona: Rect) {
-        let (Some((r, ..)), Some(texto)) = (&self.obras.destino, self.se_haria()) else { return };
+        let (Some((r, a, _)), Some(texto)) = (&self.obras.destino, self.se_haria()) else { return };
         let tema = self.vigia.tema;
-        let p = ui.painter();
+        let mut p = ui.painter().clone();
+        p.set_opacity(aparecer(ui.ctx(), Id::unique("destino").with(a)));
         p.rect(
             r.shrink(1.0),
             10.0,
@@ -434,11 +444,12 @@ impl App {
             Stroke::new(2.0, tema.acento),
             egui::StrokeKind::Inside,
         );
-        let g = recortado(p, texto, 13.5, tema.texto, zona.width() - 60.0);
+        p.set_opacity(aparecer(ui.ctx(), Id::unique("soltar")));
+        let g = recortado(&p, texto, 13.5, tema.texto, zona.width() - 60.0);
         let m = g.size() + vec2(28.0, 20.0);
         let r = Rect::from_min_size(pos2(zona.center().x - m.x / 2.0, zona.bottom() - 52.0 - m.y), m);
-        p.add(self.caja(r));
-        poner(p, g, r.left() + 14.0, r.center().y);
+        p.add(self.caja(&p, r));
+        poner(&p, g, r.left() + 14.0, r.center().y);
     }
 
     /// En la papelera, lo que más se hace en ella.
@@ -446,6 +457,7 @@ impl App {
         if self.p().ruta != papelera() || self.p().vista.is_empty() {
             return None;
         }
+        ui.set_opacity(aparecer(ui.ctx(), Id::unique("papelera")));
         let algo = !self.p().elegidas.is_empty();
         let mut v = vec![(t("Vaciar la papelera", "Empty the trash"), Estilo::Normal, Accion::Vaciar)];
         if algo {
@@ -455,45 +467,53 @@ impl App {
         let ancho = v.iter().map(|x| mide(x.0)).sum::<f32>() + 8.0;
         let r = Rect::from_center_size(pos2(zona.center().x, zona.bottom() - 35.0), vec2(ancho, BOTON + 16.0));
         ui.interact(r, ui.scope_id().with("papelera"), Sense::click_and_drag());
-        ui.painter().add(self.caja(r));
+        ui.painter().add(self.caja(ui.painter(), r));
         let botones: Vec<_> = v.iter().map(|x| (x.0, x.1)).collect();
         let i = ui.push_id("papelera", |ui| self.botones(ui, r.shrink(8.0), &botones)).inner?;
         Some(v.swap_remove(i).2)
     }
 
-    /// Lo que se cuenta un momento, con la forma de volver atrás.
+    /// Lo que se cuenta un momento, con la forma de volver atrás. Sube un poco al llegar y se apaga al irse.
     pub fn avisado(&mut self, ui: &mut Ui, zona: Rect) -> Option<Accion> {
-        let (texto, hasta) = self.aviso.as_ref()?;
-        let queda = hasta.saturating_duration_since(std::time::Instant::now());
+        let (texto, hasta) = self.aviso.clone()?;
+        let queda = hasta.saturating_duration_since(Instant::now());
         // Al arrastrar, en ese sitio va lo que se haría.
         if queda.is_zero() || self.obras.destino.is_some() {
             self.aviso = None;
             return None;
         }
-        ui.ctx().request_repaint_after(queda);
+        let llega = aparecer(ui.ctx(), Id::unique("aviso").with(&texto));
+        ui.set_opacity(llega.min(queda.as_secs_f32() / SE_APAGA.as_secs_f32()));
+        ui.ctx().request_repaint_after(queda.saturating_sub(SE_APAGA));
         let tema = self.vigia.tema;
-        let boton =
-            self.aviso_deshace.then(|| recortado(ui.painter(), t("Deshacer", "Undo"), 13.5, tema.acento, 200.0));
+        let p = ui.painter().clone();
+        let boton = self.aviso_deshace.then(|| recortado(&p, t("Deshacer", "Undo"), 13.5, tema.acento, 200.0));
         let extra = boton.as_ref().map_or(0.0, |b| b.size().x + 28.0);
-        let g = recortado(ui.painter(), texto, 13.5, tema.texto, zona.width() - 60.0 - extra);
+        let g = recortado(&p, texto, 13.5, tema.texto, zona.width() - 60.0 - extra);
         let m = g.size() + vec2(28.0 + extra, 20.0);
-        let sube = if self.p().ruta == papelera() { 72.0 } else { 52.0 };
+        let sube = if self.p().ruta == papelera() { 72.0 } else { 52.0 } - 10.0 * (1.0 - llega);
         let r = Rect::from_min_size(pos2(zona.center().x - m.x / 2.0, zona.bottom() - sube - m.y), m);
         ui.interact(r, ui.scope_id().with("aviso"), Sense::click_and_drag());
-        ui.painter().add(self.caja(r));
-        poner(ui.painter(), g, r.left() + 14.0, r.center().y);
+        p.add(self.caja(&p, r));
+        poner(&p, g, r.left() + 14.0, r.center().y);
         let b = boton?;
-        let rb = Rect::from_min_max(pos2(r.right() - b.size().x - 26.0, r.top() + 5.0), r.max - Vec2::splat(6.0));
+        let rb = Rect::from_min_max(pos2(r.right() - b.size().x - 26.0, r.top() + 5.0), r.max - Vec2::splat(5.0));
         let resp = ui.interact(rb, ui.scope_id().with("deshacer"), Sense::click());
         self.resaltar(ui, &resp, rb);
-        let x = rb.center().x - b.size().x / 2.0;
-        poner(ui.painter(), b, x, rb.center().y);
-        let pulsado = resp.clicked();
+        poner(&p, b.clone(), rb.center().x - b.size().x / 2.0, rb.center().y);
+        let pulsado = resp.clicked() && queda > SE_APAGA;
         resp.on_hover_ui(|ui| self.globo(ui, "Ctrl+Z"));
         if pulsado {
-            self.aviso = None;
+            self.despedir();
         }
         pulsado.then_some(Accion::Deshacer)
+    }
+
+    /// Que el aviso se vaya ya, sin cortarlo de golpe.
+    pub fn despedir(&mut self) {
+        if let Some((_, hasta)) = &mut self.aviso {
+            *hasta = (*hasta).min(Instant::now() + SE_APAGA);
+        }
     }
 }
 

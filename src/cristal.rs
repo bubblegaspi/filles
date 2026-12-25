@@ -71,7 +71,7 @@ struct Motor {
 pub struct Cristal(Arc<Mutex<Option<Option<Motor>>>>);
 
 impl Cristal {
-    /// Una caja borrosa, teñida y con borde. `ver` va de 0 a 1.
+    /// Una caja borrosa, teñida y con borde. `ver` va de 0 a 1 y es solo del desenfoque: lo demás lo pone el pintor.
     pub fn caja(&self, r: Rect, redondeo: f32, tinte: Color32, borde: Color32, ver: f32) -> Shape {
         let motor = self.0.clone();
         let dibujar = move |info: eframe::egui::PaintCallbackInfo, p: &Pintor| {
@@ -87,8 +87,8 @@ impl Cristal {
             }
         };
         let borroso = PaintCallback { rect: r, callback: Arc::new(CallbackFn::new(dibujar)) };
-        let encima = RectShape::filled(r, redondeo, tinte.gamma_multiply(ver));
-        let raya = Stroke::new(1.0, borde.gamma_multiply(ver));
+        let encima = RectShape::filled(r, redondeo, tinte);
+        let raya = Stroke::new(1.0, borde);
         let raya = RectShape::stroke(r, redondeo, raya, eframe::egui::StrokeKind::Inside);
         Shape::Vec(vec![Shape::Callback(borroso), encima.into(), raya.into()])
     }

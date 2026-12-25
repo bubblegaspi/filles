@@ -1,6 +1,7 @@
 //! La ventana: las órdenes, el teclado, y los archivos en cuadrícula o en lista. Lo de alrededor está en `mandos.rs`.
 
 use crate::ajustes::{Ajustes, FILAS, TAMANOS};
+use crate::animar::{Ecos, aparecer, mezcla, suave};
 use crate::arrastre::Arrastre;
 use crate::cristal::Cristal;
 use crate::cuadros::Cuadro;
@@ -90,6 +91,11 @@ pub struct App {
     pub obras: Obras,
     /// La pestaña sobre la que se ha parado algo que se arrastra.
     pub espera: Option<(usize, Instant)>,
+    /// Cuánto se ve de la fila de las pestañas, de 0 a 1.
+    pub ver_pestanas: f32,
+    /// Lo último que se dijo de lo elegido.
+    pub que_elegido: String,
+    ecos: Ecos,
     /// Se empezó un arrastre: hay que decirle a egui que el botón ya no está pulsado.
     soltar: bool,
     /// Lo que se pega en un campo, para dárselo a egui.
@@ -147,6 +153,9 @@ impl App {
             arrastre,
             obras: Obras::default(),
             espera: None,
+            ver_pestanas: 0.0,
+            que_elegido: String::new(),
+            ecos: Ecos::default(),
             soltar: false,
             texto_pegado: None,
             recuadro: None,
@@ -581,6 +590,8 @@ impl App {
         }
         let mut hijo = ui.new_child(UiBuilder::new().max_rect(zona).id_salt("archivos"));
         hijo.set_clip_rect(zona);
+        let cual = (p.id, p.vez, self.ajustes.lista);
+        hijo.set_opacity(aparecer(&ctx, Id::unique("archivos").with(cual)));
         self.obras.destinos.push((zona, Some(self.pestanas[self.cual].ruta.clone())));
         let salida = area.show_viewport(&mut hijo, |ui, _| {
             ui.set_min_size(vec2(zona.width(), total));
@@ -734,10 +745,16 @@ impl App {
         let (tema, p) = (self.vigia.tema, &self.pestanas[self.cual]);
         let elegida = p.elegidas.contains(&e.ruta);
         let encima = self.recuadro.is_none() && ui.rect_contains_pointer(r) && self.menu.is_none();
-        if elegida {
-            ui.painter().rect_filled(r, 10.0, tema.acento.gamma_multiply(if encima { 0.26 } else { 0.2 }));
-        } else if encima {
-            ui.painter().rect_filled(r, 10.0, tema.texto.gamma_multiply(0.06));
+        let id = Id::unique(("ficha", &e.ruta));
+        let (elegida, encima) = (suave(ui.ctx(), id.with("elegida"), elegida), suave(ui.ctx(), id, encima));
+        if elegida > 0.0 || encima > 0.0 {
+            // Al pasar por encima se aclara; si además está elegida, se aviva su color.
+            let color = mezcla(
+                tema.texto.gamma_multiply(0.06 * encima),
+                tema.acento.gamma_multiply(0.2 + 0.06 * encima),
+                elegida,
+            );
+            ui.painter().rect_filled(r, 10.0, color);
         }
         if p.foco == Some(i) && p.elegidas.len() != 1 {
             ui.painter().rect_stroke(r, 10.0, Stroke::new(1.0, tema.acento.gamma_multiply(0.6)), StrokeKind::Inside);
@@ -982,20 +999,22 @@ impl eframe::App for App {
         }
         let zona = ui.max_rect();
         ui.painter().rect_filled(zona, 0.0, self.vigia.tema.panel);
-        let (lateral, dentro) = self.repartir(zona);
+        self.medir_pestanas(&ctx);
+        let (lateral, dentro) = self.repartir(&ctx, zona);
         let mut hacer: Vec<Accion> = self.archivos(ui, dentro, self.alto_cabeza()).into_iter().collect();
         if let Some(r) = lateral {
-            hacer.extend(self.lateral(ui, r));
+            hacer.extend(ui.scope(|ui| self.lateral(ui, r)).inner);
         }
         hacer.extend(self.cabeza(ui, dentro));
         self.elegido(ui, dentro);
         self.avances(ui, dentro);
-        hacer.extend(self.en_la_papelera(ui, dentro));
-        hacer.extend(self.avisado(ui, dentro));
+        hacer.extend(ui.scope(|ui| self.en_la_papelera(ui, dentro)).inner);
+        hacer.extend(ui.scope(|ui| self.avisado(ui, dentro)).inner);
         self.resolver(&ctx);
         self.al_soltar(ui, dentro);
         hacer.extend(self.menu(&ctx, zona));
         self.cuadros(&ctx, zona);
+        self.ecos.dibujar(&ctx, &["menú", "cuadro", "cuadro del nombre"]);
         hacer.into_iter().for_each(|a| self.hacer(&ctx, a));
         self.dibujos.acabar();
         // Lo que se copie de un campo, también al portapapeles del sistema.

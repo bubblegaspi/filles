@@ -1,9 +1,11 @@
-//! Los iconos de los botones, dibujados con líneas en un cuadro de 20 × 20.
+//! Los iconos de los botones: líneas en un cuadro de 20 × 20. Cada uno se dibuja entero una vez y luego se tiñe, para
+//! que con un color transparente no se noten los cruces ni las puntas.
 
-use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, vec2};
-use std::f32::consts::TAU;
+use eframe::egui::{Color32, ColorImage, Id, Painter, Pos2, Rect, TextureHandle, TextureOptions, Vec2, pos2};
+use resvg::{tiny_skia, usvg};
+use std::collections::HashMap;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Icono {
     Atras,
     Adelante,
@@ -21,74 +23,89 @@ pub enum Icono {
     Disco,
 }
 
+const LADO: f32 = 20.0;
+
+impl Icono {
+    /// Las líneas, y lo que va relleno.
+    fn trazos(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Atras => ("M12 4.5 6.5 10 12 15.5", ""),
+            Self::Adelante => ("M8 4.5 13.5 10 8 15.5", ""),
+            Self::Arriba => ("M4.5 12.75 10 7.25 15.5 12.75", ""),
+            Self::Abajo => ("M4.5 7.25 10 12.75 15.5 7.25", ""),
+            Self::Buscar => ("M13.7 8.7a5 5 0 1 1-10 0a5 5 0 1 1 10 0ZM12.4 12.4 16.5 16.5", ""),
+            Self::Lista => (
+                "M7.5 5H16.5M7.5 10H16.5M7.5 15H16.5",
+                "M2.7 5a1.3 1.3 0 1 0 2.6 0a1.3 1.3 0 1 0-2.6 0ZM2.7 10a1.3 1.3 0 1 0 2.6 0a1.3 1.3 0 1 0-2.6 0Z\
+                 M2.7 15a1.3 1.3 0 1 0 2.6 0a1.3 1.3 0 1 0-2.6 0Z",
+            ),
+            Self::Cuadricula => ("M3.5 3.5h5v5h-5ZM11.5 3.5h5v5h-5ZM3.5 11.5h5v5h-5ZM11.5 11.5h5v5h-5Z", ""),
+            Self::Menu => ("M4 5.5H16M4 10H16M4 14.5H16", ""),
+            Self::Mas => ("M4.5 10H15.5M10 4.5V15.5", ""),
+            Self::Cerrar => ("M6 6 14 14M14 6 6 14", ""),
+            Self::Hecho => ("M4.5 10.5 8.5 14.5 15.5 6", ""),
+            Self::Casa => ("M3.5 9.6 10 3.6 16.5 9.6M5.3 8.2V16.4H14.7V8.2", ""),
+            Self::Carpeta => ("M3 15.5V4.5H8.3L10 6.5H17V15.5Z", ""),
+            Self::Disco => (
+                "M5 5H15a2 2 0 0 1 2 2V13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM3 11H17",
+                "M13.1 13a.9 .9 0 1 0 1.8 0a.9 .9 0 1 0-1.8 0Z",
+            ),
+        }
+    }
+
+    fn imagen(self, lado: u32) -> Option<ColorImage> {
+        let (lineas, relleno) = self.trazos();
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {LADO} {LADO}"><path d="{lineas}" fill="none"
+            stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="{relleno}"
+            fill="#fff"/></svg>"##
+        );
+        let svg = usvg::Tree::from_str(&svg, &usvg::Options::default(), &usvg::Resolvers::default()).ok()?;
+        let mut m = tiny_skia::Pixmap::new(lado, lado)?;
+        let e = lado as f32 / LADO;
+        resvg::render(&svg, tiny_skia::Transform::from_scale(e, e), &mut m.as_mut());
+        Some(ColorImage::from_rgba_premultiplied([lado as usize; 2], m.data()))
+    }
+}
+
+type Hechos = HashMap<(Icono, u32), TextureHandle>;
+
 pub fn dibujar(p: &Painter, icono: Icono, centro: Pos2, color: Color32) {
-    let en = |x: f32, y: f32| centro + vec2(x - 10.0, y - 10.0);
-    let trazo = Stroke::new(1.6, color);
-    let linea = |puntos: &[(f32, f32)]| {
-        p.add(Shape::line(puntos.iter().map(|(x, y)| en(*x, *y)).collect(), trazo));
-        // Puntas redondas.
-        for (x, y) in [puntos[0], puntos[puntos.len() - 1]] {
-            p.circle_filled(en(x, y), trazo.width / 2.0, color);
+    let (ctx, id) = (p.ctx(), Id::unique("iconos"));
+    let ppp = ctx.pixels_per_point();
+    let lado = (LADO * ppp).round() as u32;
+    let hecho = ctx.data(|d| d.get_temp::<std::sync::Arc<Hechos>>(id)).unwrap_or_default();
+    let t = match hecho.get(&(icono, lado)) {
+        Some(t) => t.clone(),
+        None => {
+            let Some(i) = icono.imagen(lado) else { return };
+            let t = ctx.load_texture("icono", i, TextureOptions::LINEAR);
+            let mut nuevos = (*hecho).clone();
+            nuevos.insert((icono, lado), t.clone());
+            ctx.data_mut(|d| d.insert_temp(id, std::sync::Arc::new(nuevos)));
+            t
         }
     };
-    let caja = |x0: f32, y0: f32, x1: f32, y1: f32, r: f32| {
-        p.rect_stroke(Rect::from_min_max(en(x0, y0), en(x1, y1)), r, trazo, StrokeKind::Middle);
-    };
-    let arco = |cx: f32, cy: f32, r: f32, de: f32, a: f32| {
-        let v: Vec<_> = (0..=20)
-            .map(|i| (de + (a - de) * i as f32 / 20.0) * TAU)
-            .map(|g| (cx + r * g.cos(), cy + r * g.sin()))
-            .collect();
-        linea(&v);
-    };
-    match icono {
-        Icono::Atras => linea(&[(12.0, 4.5), (6.5, 10.0), (12.0, 15.5)]),
-        Icono::Adelante => linea(&[(8.0, 4.5), (13.5, 10.0), (8.0, 15.5)]),
-        Icono::Arriba => linea(&[(4.5, 12.5), (10.0, 7.0), (15.5, 12.5)]),
-        Icono::Abajo => linea(&[(4.5, 7.5), (10.0, 13.0), (15.5, 7.5)]),
-        Icono::Buscar => {
-            arco(8.7, 8.7, 5.0, 0.0, 1.0);
-            linea(&[(12.4, 12.4), (16.5, 16.5)]);
-        }
-        Icono::Lista => [5.0, 10.0, 15.0].into_iter().for_each(|y| {
-            p.circle_filled(en(4.0, y), 1.3, color);
-            linea(&[(7.5, y), (16.5, y)]);
-        }),
-        Icono::Cuadricula => {
-            [(3.5, 3.5), (11.5, 3.5), (3.5, 11.5), (11.5, 11.5)]
-                .into_iter()
-                .for_each(|(x, y)| caja(x, y, x + 5.0, y + 5.0, 1.2));
-        }
-        Icono::Menu => [5.5, 10.0, 14.5].into_iter().for_each(|y| linea(&[(4.0, y), (16.0, y)])),
-        Icono::Mas => {
-            linea(&[(4.5, 10.0), (15.5, 10.0)]);
-            linea(&[(10.0, 4.5), (10.0, 15.5)]);
-        }
-        Icono::Cerrar => {
-            linea(&[(6.0, 6.0), (14.0, 14.0)]);
-            linea(&[(14.0, 6.0), (6.0, 14.0)]);
-        }
-        Icono::Hecho => linea(&[(4.5, 10.5), (8.5, 14.5), (15.5, 6.0)]),
-        Icono::Casa => {
-            linea(&[(3.0, 10.0), (10.0, 3.8), (17.0, 10.0)]);
-            linea(&[(5.0, 8.8), (5.0, 16.2), (15.0, 16.2), (15.0, 8.8)]);
-        }
-        Icono::Carpeta => {
-            linea(&[
-                (3.0, 6.0),
-                (3.0, 15.5),
-                (17.0, 15.5),
-                (17.0, 6.5),
-                (10.0, 6.5),
-                (8.3, 4.5),
-                (3.0, 4.5),
-                (3.0, 6.0),
-            ]);
-        }
-        Icono::Disco => {
-            caja(3.0, 5.0, 17.0, 15.0, 2.0);
-            linea(&[(3.5, 11.0), (16.5, 11.0)]);
-            p.circle_filled(en(14.0, 13.0), 0.9, color);
+    // En píxeles enteros, para que no salga borroso.
+    let min = ((centro - Vec2::splat(LADO / 2.0)).to_vec2() * ppp).round() / ppp;
+    let r = Rect::from_min_size(min.to_pos2(), Vec2::splat(lado as f32 / ppp));
+    p.image(t.id(), r, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), color);
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    #[test]
+    fn todos_se_dibujan_y_ninguno_se_sale() {
+        use Icono::*;
+        for i in
+            [Atras, Adelante, Arriba, Abajo, Buscar, Lista, Cuadricula, Menu, Mas, Cerrar, Hecho, Casa, Carpeta, Disco]
+        {
+            let m = i.imagen(40).unwrap();
+            let hay = |x: usize, y: usize| m[(x, y)].a() > 0;
+            assert!((0..1600).filter(|n| hay(n % 40, n / 40)).count() > 60, "{i:?}");
+            assert!((0..40).all(|n| !hay(n, 0) && !hay(0, n) && !hay(n, 39) && !hay(39, n)), "{i:?}");
         }
     }
 }

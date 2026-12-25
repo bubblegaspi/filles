@@ -174,7 +174,7 @@ impl App {
         if en_papelera(&self.p().ruta.clone()) {
             return self.avisar(t("En la papelera no se pega nada", "Nothing can be pasted in the trash"));
         }
-        self.aviso = None;
+        self.despedir();
         if let Some(a) = &self.arrastre {
             a.pegar();
         }

@@ -88,6 +88,8 @@ pub struct Avance {
 }
 
 pub struct Tarea {
+    /// Distinto en cada una.
+    pub id: u64,
     pub pedido: Pedido,
     avance: Arc<Mutex<Avance>>,
     fin: Arc<AtomicBool>,
@@ -128,7 +130,8 @@ impl Tarea {
             abrir(&suyo).resultado = Some(r);
             avisar();
         });
-        Self { pedido, avance, fin, respuestas }
+        static CUAL: AtomicU64 = AtomicU64::new(0);
+        Self { id: CUAL.fetch_add(1, Relaxed), pedido, avance, fin, respuestas }
     }
 
     pub fn avance(&self) -> MutexGuard<'_, Avance> {

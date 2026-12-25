@@ -1,6 +1,7 @@
 //! Lo que rodea a los archivos: la barra de la izquierda, la cabecera, los menús y los avisos.
 
 use crate::ajustes::{FILAS, TAMANOS};
+use crate::animar::{aparecer, mezcla, suave};
 use crate::app::{Accion, App, columnas};
 use crate::iconos::{Icono, dibujar};
 use crate::idioma::t;
@@ -20,10 +21,12 @@ const LATERAL: f32 = 204.0;
 const MARGEN: f32 = 8.0;
 /// Los de la barra de la izquierda.
 const ICONO: f32 = 22.0;
-const FILA: f32 = 40.0;
-const LADO: f32 = 32.0;
-const PESTANAS: f32 = 34.0;
-const TITULOS: f32 = 28.0;
+/// El hueco entre el borde de la cabecera y lo que tiene dentro.
+const DENTRO: f32 = 7.0;
+const FILA: f32 = 30.0;
+const LADO: f32 = 30.0;
+const PESTANAS: f32 = 28.0;
+const TITULOS: f32 = 29.0;
 const REDONDEO: f32 = 12.0;
 const ESPERA: Duration = Duration::from_millis(600);
 /// Con menos, las letras no se leen sobre las miniaturas.
@@ -107,38 +110,46 @@ impl App {
     }
 
     /// El cristal de todo lo que va encima de los archivos.
-    pub fn caja(&self, r: Rect) -> Shape {
+    pub fn caja(&self, p: &Painter, r: Rect) -> Shape {
         let tema = self.vigia.tema;
-        self.cristal.caja(r, REDONDEO, tema.barra.gamma_multiply(TINTE), tema.texto.gamma_multiply(0.1), 1.0)
+        self.cristal.caja(r, REDONDEO, tema.barra.gamma_multiply(TINTE), tema.texto.gamma_multiply(0.1), p.opacity())
     }
 
     pub fn globo(&self, ui: &mut Ui, texto: &str) {
+        ui.set_opacity(aparecer(ui.ctx(), Id::unique("globo").with(texto)));
         let debajo = ui.painter().add(Shape::Noop);
         let r = ui.label(texto).rect.expand2(ui.spacing().menu_margin.sum() / 2.0);
         ui.set_clip_rect(ui.clip_rect().expand(20.0));
-        ui.painter().set(debajo, self.caja(r));
+        ui.painter().set(debajo, self.caja(ui.painter(), r));
     }
 
-    /// La barra de la izquierda, si cabe, y lo que queda.
-    pub fn repartir(&self, zona: Rect) -> (Option<Rect>, Rect) {
-        if !self.ajustes.barra || zona.width() < 560.0 {
-            return (None, zona);
-        }
-        let (a, b) = zona.split_left_right_at_x(zona.left() + LATERAL);
-        (Some(a), b)
+    /// La barra de la izquierda, si cabe, y lo que queda. Al ponerla o quitarla, se desliza.
+    pub fn repartir(&self, ctx: &Context, zona: Rect) -> (Option<Rect>, Rect) {
+        let ver = suave(ctx, Id::unique("lateral"), self.ajustes.barra && zona.width() >= 560.0);
+        let (a, b) = zona.split_left_right_at_x(zona.left() + (LATERAL * ver).round());
+        ((ver > 0.0).then_some(a), b)
+    }
+
+    /// Cuánto se ve de la fila de las pestañas, de 0 a 1.
+    pub fn medir_pestanas(&mut self, ctx: &Context) {
+        self.ver_pestanas = suave(ctx, Id::unique("pestañas"), self.pestanas.len() > 1);
     }
 
     pub fn alto_cabeza(&self) -> f32 {
-        let pestanas = if self.pestanas.len() > 1 { PESTANAS } else { 0.0 };
-        let titulos = if self.ajustes.lista { TITULOS } else { 0.0 };
-        MARGEN + FILA + 4.0 + pestanas + titulos
+        let pestanas = (PESTANAS + DENTRO) * self.ver_pestanas;
+        let titulos = if self.ajustes.lista { TITULOS } else { DENTRO };
+        MARGEN + DENTRO + FILA + pestanas + titulos
     }
 
     /// Un fondo al pasar por encima, y la mano.
     pub fn resaltar(&self, ui: &Ui, resp: &Response, r: Rect) {
-        if resp.hovered() {
-            let fuerza = if resp.is_pointer_button_down_on() { 0.16 } else { 0.08 };
+        let encima = suave(ui.ctx(), resp.id, resp.hovered());
+        let pulsado = suave(ui.ctx(), resp.id.with("pulsado"), resp.is_pointer_button_down_on());
+        if encima > 0.0 {
+            let fuerza = (0.08 + 0.08 * pulsado) * encima;
             ui.painter().rect_filled(r, 8.0, self.vigia.tema.texto.gamma_multiply(fuerza));
+        }
+        if resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
     }
@@ -149,7 +160,8 @@ impl App {
         if vale {
             self.resaltar(ui, &resp, r);
         }
-        dibujar(ui.painter(), icono, r.center(), tema.texto.gamma_multiply(if vale { 1.0 } else { 0.3 }));
+        let fuerza = 0.3 + 0.7 * suave(ui.ctx(), resp.id.with("vale"), vale);
+        dibujar(ui.painter(), icono, r.center(), tema.texto.gamma_multiply(fuerza));
         let pulsado = resp.clicked();
         resp.on_hover_ui(|ui| self.globo(ui, ayuda));
         pulsado
@@ -157,7 +169,10 @@ impl App {
 
     pub fn lateral(&mut self, ui: &mut Ui, zona: Rect) -> Option<Accion> {
         let tema = self.vigia.tema;
-        let p = ui.painter().with_clip_rect(zona);
+        ui.set_clip_rect(zona);
+        // A medio deslizar, sale por la izquierda.
+        let zona = zona.with_min_x(zona.right() - LATERAL);
+        let p = ui.painter().clone();
         p.rect_filled(zona, 0.0, tema.barra);
         ui.interact(zona, ui.scope_id().with("lateral"), Sense::click());
         self.obras.destinos.push((zona, None));
@@ -180,9 +195,8 @@ impl App {
                 self.obras.destinos.push((r, Some(l.ruta.clone())));
                 let resp = ui.interact(r, ui.scope_id().with(&l.ruta), Sense::click());
                 let este = l.ruta == aqui;
-                if este {
-                    p.rect_filled(r, 8.0, tema.acento.gamma_multiply(0.18));
-                }
+                let aqui = suave(ui.ctx(), resp.id.with("aquí"), este);
+                p.rect_filled(r, 8.0, tema.acento.gamma_multiply(0.18 * aqui));
                 self.resaltar(ui, &resp, r);
                 let c = pos2(r.left() + 20.0, r.center().y);
                 match self.dibujos.pedir(l.icono.clone(), lado as usize) {
@@ -223,13 +237,14 @@ impl App {
         let r = Rect::from_min_size(zona.min + Vec2::splat(MARGEN), vec2(zona.width() - 2.0 * MARGEN, alto));
         ui.interact(r, ui.scope_id().with("cabeza"), Sense::click_and_drag());
         self.obras.destinos.push((r, None));
-        ui.painter().add(self.caja(r));
-        let y = r.top() + 2.0 + FILA / 2.0;
+        ui.painter().add(self.caja(ui.painter(), r));
+        // El mismo hueco por los cuatro lados, y entre una fila y otra.
+        let y = r.top() + DENTRO + FILA / 2.0;
         let sitio = |x: f32| Rect::from_center_size(pos2(x, y), Vec2::splat(LADO));
         let mut hacer = None;
         let (atras, adelante) = (self.p().puede(false), self.p().puede(true));
         let arriba = self.p().ruta.parent().is_some();
-        let mut x = r.left() + 6.0 + LADO / 2.0;
+        let mut x = r.left() + DENTRO + LADO / 2.0;
         for (icono, ayuda, vale, a) in [
             (Icono::Atras, t("Atrás (Alt+←)", "Back (Alt+←)"), atras, Accion::Volver(false)),
             (Icono::Adelante, t("Adelante (Alt+→)", "Forward (Alt+→)"), adelante, Accion::Volver(true)),
@@ -240,8 +255,8 @@ impl App {
             }
             x += LADO;
         }
-        let campo_x = x - LADO / 2.0 + 6.0;
-        x = r.right() - 6.0 - LADO / 2.0;
+        let campo_x = x - LADO / 2.0 + DENTRO;
+        x = r.right() - DENTRO - LADO / 2.0;
         let lista = self.ajustes.lista;
         let vista = match lista {
             true => (Icono::Cuadricula, t("Ver en cuadrícula (Ctrl+2)", "Show as a grid (Ctrl+2)")),
@@ -249,7 +264,11 @@ impl App {
         };
         let aqui = self.p().ruta.clone();
         for (icono, ayuda, a) in [
-            (Icono::Menu, t("Opciones", "Options"), Accion::Opciones(pos2(r.right(), r.top() + FILA + 8.0))),
+            (
+                Icono::Menu,
+                t("Opciones", "Options"),
+                Accion::Opciones(pos2(r.right(), r.top() + FILA + 2.0 * DENTRO + 4.0)),
+            ),
             (Icono::Mas, t("Pestaña nueva (Ctrl+T)", "New tab (Ctrl+T)"), Accion::EnPestana(aqui)),
             (vista.0, vista.1, Accion::Vista(!lista)),
             (Icono::Buscar, t("Buscar (o escribe sin más)", "Search (or just type)"), Accion::Buscar),
@@ -259,18 +278,25 @@ impl App {
             }
             x -= LADO;
         }
-        let campo = Rect::from_min_max(pos2(campo_x, y - 15.0), pos2(x + LADO / 2.0 - 6.0, y + 15.0));
+        let campo = Rect::from_min_max(pos2(campo_x, y - FILA / 2.0), pos2(x + LADO / 2.0 - DENTRO, y + FILA / 2.0));
         hacer = hacer.or(self.campo(ui, campo));
-        let mut y = r.top() + FILA + 2.0;
-        if self.pestanas.len() > 1 {
-            hacer = hacer.or(
-                self.pestanas(ui, Rect::from_min_size(pos2(r.left() + 6.0, y), vec2(r.width() - 12.0, PESTANAS - 4.0)))
-            );
-            y += PESTANAS;
+        let mut y = r.top() + DENTRO + FILA;
+        if self.ver_pestanas > 0.0 {
+            let fila = Rect::from_min_size(pos2(r.left(), y + DENTRO), vec2(r.width(), PESTANAS));
+            let fila = fila.shrink2(vec2(DENTRO, 0.0));
+            let hasta = y + (DENTRO + PESTANAS) * self.ver_pestanas;
+            let ver = self.ver_pestanas;
+            let suyo = ui.scope(|ui| {
+                ui.set_clip_rect(fila.with_max_y(hasta.min(fila.bottom())));
+                ui.set_opacity(ver);
+                self.pestanas(ui, fila)
+            });
+            hacer = hacer.or(suyo.inner);
+            y = hasta;
         }
         if lista {
             // Las mismas columnas que las filas, que empiezan un poco más a la derecha que la cabecera.
-            let fila = Rect::from_min_max(pos2(zona.left() + 10.0, y), pos2(zona.right() - 10.0, y + TITULOS - 2.0));
+            let fila = Rect::from_min_max(pos2(zona.left() + 10.0, y), pos2(zona.right() - 10.0, y + TITULOS));
             hacer = hacer.or(self.titulos(ui, fila));
         }
         hacer
@@ -281,7 +307,8 @@ impl App {
         let tema = self.vigia.tema;
         let ctx = ui.ctx().clone();
         let p = ui.painter().with_clip_rect(r);
-        p.rect_filled(r, 8.0, tema.texto.gamma_multiply(0.06));
+        let escribe = suave(&ctx, Id::unique("campo"), self.escribiendo.is_some() || self.p().busqueda.is_some());
+        p.rect_filled(r, 8.0, tema.texto.gamma_multiply(0.06 + 0.04 * escribe));
         let id = Id::unique(("campo", self.campo));
         let dentro = Rect::from_min_max(r.min + vec2(12.0, 6.0), r.max - vec2(10.0, 4.0));
         if let Some(mut texto) = self.escribiendo.clone() {
@@ -306,8 +333,8 @@ impl App {
         }
         if let Some(antes) = self.p().busqueda.clone() {
             let mut texto = antes.clone();
-            dibujar(&p, Icono::Buscar, pos2(r.left() + 17.0, r.center().y), tema.tenue);
-            let dentro = dentro.with_min_x(r.left() + 34.0).with_max_x(r.right() - 34.0);
+            dibujar(&p, Icono::Buscar, pos2(r.left() + r.height() / 2.0, r.center().y), tema.tenue);
+            let dentro = dentro.with_min_x(r.left() + 32.0).with_max_x(r.right() - 32.0);
             let resp = ui.put(dentro, editor(&mut texto, id));
             // Las flechas mueven lo elegido, así que el campo nunca deja de estar activo.
             resp.request_focus();
@@ -321,7 +348,7 @@ impl App {
                 );
                 poner(&p, g, dentro.left(), r.center().y);
             }
-            let x = Rect::from_center_size(pos2(r.right() - 17.0, r.center().y), Vec2::splat(24.0));
+            let x = Rect::from_center_size(pos2(r.right() - r.height() / 2.0, r.center().y), Vec2::splat(24.0));
             if self.boton(ui, x, Icono::Cerrar, t("Dejar de buscar (Esc)", "Stop searching (Esc)"), true) {
                 self.buscar(&ctx, None);
             } else if texto != antes {
@@ -346,14 +373,14 @@ impl App {
             })
             .collect();
         // Los que caben, contando desde el último.
-        let ancho = |i: usize| if i == 0 { 28.0 } else { galeras[i].size().x + 12.0 };
+        let ancho = |i: usize| if i == 0 { r.height() - 6.0 } else { galeras[i].size().x + 12.0 };
         let mut desde = trozos.len() - 1;
         let mut suma = ancho(desde);
         while desde > 0 && suma + ancho(desde - 1) + 14.0 < r.width() - 16.0 {
             desde -= 1;
             suma += ancho(desde) + 14.0;
         }
-        let mut x = r.left() + 5.0;
+        let mut x = r.left() + 3.0;
         for i in desde..trozos.len() {
             let rt = Rect::from_min_size(pos2(x, r.top() + 3.0), vec2(ancho(i), r.height() - 6.0));
             self.obras.destinos.push((rt, Some(trozos[i].1.clone())));
@@ -384,13 +411,13 @@ impl App {
 
     fn pestanas(&mut self, ui: &mut Ui, r: Rect) -> Option<Accion> {
         let tema = self.vigia.tema;
-        let ancho = (r.width() / self.pestanas.len() as f32).min(230.0);
+        const ENTRE: f32 = 4.0;
+        let ancho = ((r.width() + ENTRE) / self.pestanas.len() as f32).min(230.0);
         let mut hacer = None;
         let encima = self.obras.encima.map(|e| e.0);
         let mut espera = None;
         for (i, pes) in self.pestanas.iter().enumerate() {
-            let rp = Rect::from_min_size(pos2(r.left() + i as f32 * ancho, r.top()), vec2(ancho, r.height()));
-            let rp = rp.shrink2(vec2(2.0, 1.0));
+            let rp = Rect::from_min_size(pos2(r.left() + i as f32 * ancho, r.top()), vec2(ancho - ENTRE, r.height()));
             let resp = ui.interact(rp, ui.scope_id().with(("pestaña", pes.id)), Sense::click());
             let esta = i == self.cual;
             self.obras.destinos.push((rp, Some(pes.ruta.clone())));
@@ -404,18 +431,18 @@ impl App {
                     ui.ctx().request_repaint_after(ESPERA);
                 }
             }
-            if esta {
-                ui.painter().rect_filled(rp, 8.0, tema.texto.gamma_multiply(0.12));
-            }
+            let aqui = suave(ui.ctx(), resp.id.with("aquí"), esta);
+            ui.painter().rect_filled(rp, 8.0, tema.texto.gamma_multiply(0.12 * aqui));
             self.resaltar(ui, &resp, rp);
-            let color = if esta { tema.texto } else { tema.tenue };
+            let color = mezcla(tema.tenue, tema.texto, aqui);
             let g = recortado(ui.painter(), pes.nombre(), 13.0, color, rp.width() - 38.0);
             poner(ui.painter(), g, rp.left() + 11.0, rp.center().y);
             let rx = Rect::from_center_size(pos2(rp.right() - 15.0, rp.center().y), Vec2::splat(22.0));
             let x = ui.interact(rx, ui.scope_id().with(("cerrar", pes.id)), Sense::click());
-            if esta || ui.rect_contains_pointer(rp) {
+            let cruz = suave(ui.ctx(), x.id.with("cruz"), esta || ui.rect_contains_pointer(rp));
+            if cruz > 0.0 {
                 self.resaltar(ui, &x, rx);
-                dibujar(ui.painter(), Icono::Cerrar, rx.center(), tema.tenue);
+                dibujar(ui.painter(), Icono::Cerrar, rx.center(), tema.tenue.gamma_multiply(cruz));
             }
             if x.clicked() || resp.middle_clicked() {
                 hacer = Some(Accion::CerrarPestana(i));
@@ -445,7 +472,7 @@ impl App {
             let rt = Rect::from_min_max(pos2(x0 - 6.0, r.top()), pos2(x1 + 6.0, r.bottom()));
             let resp = ui.interact(rt, ui.scope_id().with(texto), Sense::click());
             let este = orden.por == por;
-            let color = if este || resp.hovered() { tema.texto } else { tema.tenue };
+            let color = mezcla(tema.tenue, tema.texto, suave(ui.ctx(), resp.id, este || resp.hovered()));
             let g = recortado(ui.painter(), texto, 12.5, color, x1 - x0);
             let ancho = g.size().x;
             let x = if derecha { x1 - ancho } else { x0 };
@@ -465,22 +492,29 @@ impl App {
     /// Abajo a la derecha: cuánto hay elegido.
     pub fn elegido(&mut self, ui: &mut Ui, zona: Rect) {
         let v = self.p().que_hay_elegido();
-        let texto = match v.as_slice() {
-            [] => return,
-            [e] if e.carpeta => e.nombre.clone(),
-            [e] => format!("{}  ·  {}", e.nombre, peso(e.tam)),
+        let ver = suave(ui.ctx(), Id::unique("elegido"), !v.is_empty());
+        // Al irse dice todavía lo último.
+        match v.as_slice() {
+            [] => {}
+            [e] if e.carpeta => self.que_elegido = e.nombre.clone(),
+            [e] => self.que_elegido = format!("{}  ·  {}", e.nombre, peso(e.tam)),
             v => {
                 let bytes: u64 = v.iter().filter(|e| !e.carpeta).map(|e| e.tam).sum();
                 let cuantos = format!("{} {}", v.len(), t("elegidos", "selected"));
-                if bytes == 0 { cuantos } else { format!("{cuantos}  ·  {}", peso(bytes)) }
+                self.que_elegido = if bytes == 0 { cuantos } else { format!("{cuantos}  ·  {}", peso(bytes)) };
             }
-        };
+        }
+        if ver == 0.0 {
+            return;
+        }
         let tema = self.vigia.tema;
-        let g = recortado(ui.painter(), texto, 12.5, tema.texto, (zona.width() - 60.0).min(420.0));
+        let mut p = ui.painter().clone();
+        p.set_opacity(ver);
+        let g = recortado(&p, &self.que_elegido, 12.5, tema.texto, (zona.width() - 60.0).min(420.0));
         let m = g.size() + vec2(24.0, 14.0);
         let r = Rect::from_min_size(zona.max - m - vec2(14.0, 10.0), m);
-        ui.painter().add(self.caja(r));
-        poner(ui.painter(), g, r.left() + 12.0, r.center().y);
+        p.add(self.caja(&p, r));
+        poner(&p, g, r.left() + 12.0, r.center().y);
     }
 
     fn lineas(&mut self, cual: Cual) -> Vec<Linea> {
@@ -588,8 +622,9 @@ impl App {
         let area =
             Area::new(Id::unique("menú")).order(Order::Foreground).fixed_pos(r.min).constrain(false).fade_in(false);
         area.show(ctx, |ui| {
+            ui.set_opacity(aparecer(ctx, Id::unique("menú")));
             ui.allocate_exact_size(medida, Sense::click_and_drag());
-            ui.painter().add(self.caja(r));
+            ui.painter().add(self.caja(ui.painter(), r));
             let mut y = r.top() + 6.0;
             for l in lineas {
                 let rl = Rect::from_min_size(pos2(r.left() + 6.0, y), vec2(r.width() - 12.0, l.alto()));
@@ -659,8 +694,9 @@ impl App {
         let en = |i: usize| barra.left() + barra.width() * i as f32 / (hay - 1) as f32;
         let y = barra.center().y;
         ui.painter().hline(barra.x_range(), y, Stroke::new(3.0, tema.texto.gamma_multiply(0.18)));
-        ui.painter().hline(barra.left()..=en(n), y, Stroke::new(3.0, tema.acento));
-        ui.painter().circle_filled(pos2(en(n), y), 7.0, tema.acento);
+        let bola = ui.ctx().animate_value_with_time(resp.id.with(self.ajustes.lista), en(n), 0.1);
+        ui.painter().hline(barra.left()..=bola, y, Stroke::new(3.0, tema.acento));
+        ui.painter().circle_filled(pos2(bola, y), 7.0, tema.acento);
         if let Some(x) = resp.interact_pointer_pos().filter(|_| resp.is_pointer_button_down_on() || resp.clicked()) {
             let a = ((x.x - barra.left()) / barra.width() * (hay - 1) as f32).round().clamp(0.0, (hay - 1) as f32);
             if a as usize != n {

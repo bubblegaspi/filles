@@ -1,4 +1,5 @@
 mod ajustes;
+mod animar;
 mod app;
 mod arrastre;
 mod cristal;
